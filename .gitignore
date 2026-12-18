@@ -1,0 +1,14 @@
+# Frontend
+node_modules/
+dist/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.db
+*.db-wal
+*.db-shm
