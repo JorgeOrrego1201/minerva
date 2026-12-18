@@ -4,6 +4,7 @@ import { CalendarView } from "./calendar/calendarView";
 import { NotesView } from "./editor/notesView";
 import type { AppSettings, ReminderEvent } from "./types";
 import { escapeHtml, formatBytes, formatTimeHM, toDateKey } from "./utils/date";
+import { CommandPalette } from "./utils/commandPalette";
 import { showStatusToast } from "./utils/dialogs";
 import { playAlertChime } from "./utils/sound";
 
@@ -19,6 +20,7 @@ class NotaCalApp {
 
   private notesView!: NotesView;
   private calendarView!: CalendarView;
+  private palette!: CommandPalette;
   private notesRoot!: HTMLElement;
   private calendarRoot!: HTMLElement;
   private agendaBadgeEl!: HTMLElement;
@@ -46,6 +48,35 @@ class NotaCalApp {
     );
 
     await Promise.all([this.notesView.load(), this.calendarView.load()]);
+
+    this.palette = new CommandPalette({
+      getNotes: () => this.notesView.getAllNotes(),
+      getEvents: () => this.calendarView.getAllEvents(),
+      onOpenNote: (noteId) => {
+        this.switchTab("notes");
+        void this.notesView.openNoteById(noteId);
+      },
+      onOpenEvent: (eventId) => {
+        this.switchTab("calendar");
+        this.calendarView.openEventById(eventId);
+      },
+      onNewNote: () => {
+        this.switchTab("notes");
+        void this.notesView.createNewNote();
+      },
+      onNewReminder: () => {
+        this.switchTab("calendar");
+        this.calendarView.openCreateModal();
+      },
+      onGoNotes: () => this.switchTab("notes"),
+      onGoCalendar: () => this.switchTab("calendar"),
+      onToggleTheme: () => {
+        document.querySelector<HTMLButtonElement>("#btn-theme-toggle")?.click();
+      },
+      onOpenSettings: () => {
+        void this.openSettingsModal();
+      },
+    });
 
     this.bindGlobalEvents();
     await this.bindTauriListeners();
@@ -84,6 +115,7 @@ class NotaCalApp {
           </div>
 
           <div class="rail-bottom">
+            <button class="rail-icon-btn" id="btn-quick-palette" title="Paleta rápida (Ctrl+K)">🔎</button>
             <button class="rail-icon-btn" id="btn-theme-toggle" title="Cambiar tema claro/oscuro">🌓</button>
             <button class="rail-icon-btn" id="btn-settings" title="Preferencias y copias de seguridad">⚙</button>
           </div>
@@ -113,6 +145,10 @@ class NotaCalApp {
       });
     });
 
+    document.querySelector("#btn-quick-palette")!.addEventListener("click", () => {
+      this.palette.open();
+    });
+
     document.querySelector("#btn-theme-toggle")!.addEventListener("click", async () => {
       const next = this.settings.theme === "dark" ? "light" : "dark";
       this.settings = { ...this.settings, theme: next };
@@ -130,7 +166,10 @@ class NotaCalApp {
 
     document.addEventListener("keydown", (e) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      if (e.key === "1") {
+      if (e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        this.palette.toggle();
+      } else if (e.key === "1") {
         e.preventDefault();
         this.switchTab("notes");
       } else if (e.key === "2") {
@@ -236,7 +275,10 @@ class NotaCalApp {
   }
 
   private async openSettingsModal(): Promise<void> {
-    const dataInfo = await api.getDataInfo();
+    const [dataInfo, autostartEnabled] = await Promise.all([
+      api.getDataInfo(),
+      api.getAutostartEnabled().catch(() => false),
+    ]);
 
     this.settingsOverlay.innerHTML = `
       <div class="modal-card">
@@ -255,6 +297,14 @@ class NotaCalApp {
               <option value="dark" ${this.settings.theme === "dark" ? "selected" : ""}>Oscuro</option>
             </select>
           </div>
+
+          <label class="setting-row clickable">
+            <div>
+              <div class="setting-title">Iniciar automáticamente con Windows</div>
+              <div class="setting-desc">Arranca NotaCal en segundo plano al encender el equipo</div>
+            </div>
+            <input type="checkbox" id="set-autostart" ${autostartEnabled ? "checked" : ""} />
+          </label>
 
           <label class="setting-row clickable">
             <div>
@@ -356,6 +406,8 @@ class NotaCalApp {
     this.settingsOverlay.querySelector("#set-save")!.addEventListener("click", async () => {
       const theme = this.settingsOverlay.querySelector<HTMLSelectElement>("#set-theme")!
         .value as "light" | "dark";
+      const autostartWanted =
+        this.settingsOverlay.querySelector<HTMLInputElement>("#set-autostart")!.checked;
       const minimizeToTray =
         this.settingsOverlay.querySelector<HTMLInputElement>("#set-tray")!.checked;
       const soundEnabled =
@@ -363,6 +415,15 @@ class NotaCalApp {
 
       this.settings = await api.updateSettings({ theme, minimizeToTray, soundEnabled });
       this.applyTheme(theme);
+
+      if (autostartWanted !== autostartEnabled) {
+        try {
+          await api.setAutostartEnabled(autostartWanted);
+        } catch (err) {
+          showStatusToast(`No se pudo actualizar el inicio automático: ${err}`, "error");
+        }
+      }
+
       this.settingsOverlay.classList.add("hidden");
       showStatusToast("Preferencias guardadas", "success");
     });
