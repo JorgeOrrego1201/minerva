@@ -1,0 +1,147 @@
+mod commands;
+mod db;
+mod scheduler;
+mod tray;
+
+use std::sync::Arc;
+
+use tauri::{Manager, PhysicalPosition, PhysicalSize, Window, WindowEvent};
+
+use crate::commands::AppState;
+use crate::db::models::WindowGeometry;
+use crate::db::Database;
+
+fn persist_window_geometry(window: &Window, db: &Database) {
+    let is_minimized = window.is_minimized().unwrap_or(false);
+    if is_minimized {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    if maximized {
+        // Keep last non-maximized size/position if already saved, just update maximized flag
+        if let Ok(Some(mut existing)) = db.get_window_geometry() {
+            existing.maximized = true;
+            let _ = db.save_window_geometry(&existing);
+            return;
+        }
+    }
+    if let Ok(size) = window.inner_size() {
+        let pos = window.outer_position().ok();
+        let (x, y) = match pos {
+            Some(p) if p.x > -10_000 && p.y > -10_000 => (Some(p.x), Some(p.y)),
+            _ => (None, None),
+        };
+        let geom = WindowGeometry {
+            width: size.width,
+            height: size.height,
+            x,
+            y,
+            maximized,
+        };
+        let _ = db.save_window_geometry(&geom);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }));
+    }
+
+    builder
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("No se pudo obtener app_data_dir: {e}"))?;
+            let db_path = data_dir.join("notacal.db");
+            let db = Arc::new(Database::open(&db_path)?);
+
+            // Restore persisted window geometry safely
+            if let Ok(Some(geom)) = db.get_window_geometry() {
+                if let Some(win) = app.get_webview_window("main") {
+                    if geom.width >= 900 && geom.height >= 600 {
+                        let _ = win.set_size(PhysicalSize::new(geom.width, geom.height));
+                    }
+                    if let (Some(x), Some(y)) = (geom.x, geom.y) {
+                        if x > -4000 && y > -4000 && x < 10000 && y < 10000 {
+                            let _ = win.set_position(PhysicalPosition::new(x, y));
+                        }
+                    }
+                    if geom.maximized {
+                        let _ = win.maximize();
+                    }
+                }
+            }
+
+            app.manage(AppState { db: db.clone() });
+
+            if let Err(err) = tray::setup_tray(app.handle()) {
+                eprintln!("Advertencia: no se pudo iniciar la bandeja del sistema: {err}");
+            }
+
+            scheduler::start_scheduler(app.handle().clone(), db.clone());
+
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                let state = window.state::<AppState>();
+                persist_window_geometry(window, &state.db);
+            }
+            WindowEvent::CloseRequested { api, .. } => {
+                let state = window.state::<AppState>();
+                persist_window_geometry(window, &state.db);
+                let minimize = state
+                    .db
+                    .get_settings()
+                    .map(|s| s.minimize_to_tray)
+                    .unwrap_or(true);
+                if minimize {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::list_folders,
+            commands::create_folder,
+            commands::delete_folder,
+            commands::list_notes,
+            commands::list_trashed_notes,
+            commands::get_note,
+            commands::create_note,
+            commands::update_note,
+            commands::toggle_pin_note,
+            commands::delete_note,
+            commands::restore_note,
+            commands::purge_note,
+            commands::empty_trash,
+            commands::list_events,
+            commands::create_event,
+            commands::update_event,
+            commands::delete_event,
+            commands::complete_event,
+            commands::snooze_event,
+            commands::get_settings,
+            commands::update_settings,
+            commands::get_data_info,
+            commands::export_backup_json,
+            commands::create_sqlite_backup,
+            commands::open_data_folder,
+            commands::send_test_notification,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Error ejecutando la aplicación NotaCal");
+}
