@@ -1,21 +1,23 @@
-# NotaCal — Notas Enriquecidas y Recordatorios de Escritorio (v1)
+# Minerva — Notas Enriquecidas y Recordatorios de Escritorio (v2.0)
 
-Aplicación de escritorio ligera construida con **Rust + Tauri v2 + WebView2 nativo + SQLite (FTS5)** y **TipTap (ProseMirror)** en el frontend, diseñada para ofrecer una experiencia completa de edición de texto y calendario con mínimo consumo de recursos (sin Electron).
+Aplicación de escritorio ligera y minimalista construida con **Rust + Tauri v2 + WebView2 nativo + SQLite (FTS5)** y **TipTap (ProseMirror)**, diseñada para ofrecer una experiencia completa de edición de texto y calendario con mínimo consumo de recursos (sin Electron).
 
-## Características de la v1
+## Características principales
 
-### Módulo de Notas
-- **Editor enriquecido tipo Word / LibreOffice:** negrita, cursiva, subrayado, tachado, código en línea, familia tipográfica, tamaño de letra, color de texto, resaltado multicolor, títulos (`H1`–`H3`) y alineación (izquierda, centro, derecha, justificado).
-- **Listas, tablas, enlaces e imágenes:** listas con viñetas (anidables con `Tab` / `Shift+Tab`), listas numeradas, listas de verificación, **tablas redimensionables**, **enlaces clicables** (abren en tu navegador predeterminado) e **imágenes pegadas (`Ctrl+V`) o arrastradas**.
-- **Organización y búsqueda:** carpetas personalizadas por color, fijar notas, **papelera de reciclaje** (restaurar o vaciar), autoguardado automático, contador de palabras/caracteres, buscar y reemplazar (`Ctrl+F`), búsqueda instantánea de texto completo con **SQLite FTS5**, y exportación a `.html`, `.txt` o impresión/PDF.
+### Módulo de Notas (estilo Word / LibreOffice)
+- **Tipografía completa y menús personalizados:** vista previa real de encabezados (`Normal`, `Título 1`–`Título 3`), 11 familias tipográficas previsualizadas en su propia fuente, **18 tamaños predefinidos + tamaño de letra personalizado escribible (`6–200 px`)**, e **interlineado configurable (`1,0` a `2,5`)**.
+- **Formato avanzado:** negrita, cursiva, subrayado, tachado, código en línea, color de texto, resaltado multicolor y alineación (izquierda, centro, derecha, justificado).
+- **Tablas interactivas, listas, enlaces e imágenes:**
+  - **Creador de tablas estilo Word:** cuadrícula interactiva `8×8` (clic o arrastrar y soltar) + entrada manual (`4x4`, `1x2`, etc.) y herramientas contextuales de filas/columnas.
+  - Listas con viñetas (anidables con `Tab` / `Shift+Tab`), listas numeradas y listas de tareas interactivas.
+  - **Enlaces clicables** (abren en el navegador del sistema) e **imágenes pegadas (`Ctrl+V`) o arrastradas**.
+- **Organización y seguridad:** carpetas por color, fijar notas, **papelera de reciclaje**, autoguardado con flush al cerrar, buscar y reemplazar (`Ctrl+F`), búsqueda instantánea **SQLite FTS5** y exportación a `.html`, `.txt` o impresión/PDF.
 
 ### Módulo de Recordatorios y Calendario (estilo Google Calendar)
-- **Cuatro vistas:** **Mes**, **Semana** (rejilla de 24 horas con línea roja de hora actual y bloques proporcionales), **Día** y **Agenda**.
+- **Cuatro vistas fluidas:** **Mes**, **Semana** (rejilla de 24 horas con línea de hora actual), **Día** y **Agenda**.
 - **Drag & Drop y redimensionamiento:** arrastra recordatorios entre días/horas (ajuste de 15 min) y estira el borde inferior de un bloque para cambiar su duración.
-- **Mini-calendario interactivo**, proyección visual de eventos recurrentes, filtros por categoría/color, contador diario en la barra lateral y panel de **Próximos recordatorios**.
-- **Recordatorios completos:** fecha, hora de inicio/fin, opción de todo el día, recurrencia (**Diaria**, **Semanal**, **Mensual**), aviso anticipado (a la hora exacta, 5/15/30 min, 1 h o 1 día antes) y **vinculación directa a notas**.
-- **Alertas, instancia única y segundo plano:** instancia única, inicio automático opcional con Windows, planificador nativo en Rust que dispara **notificaciones nativas de Windows** y tarjetas de alerta con sonido suave y botones de **Posponer (5/15 min)** y **Completar**, además de respaldos SQLite/JSON desde Preferencias.
-- **Bandeja del sistema (System Tray):** al cerrar la ventana se minimiza a la bandeja (configurable) para que los recordatorios sigan funcionando en segundo plano.
+- **Mini-calendario interactivo**, proyección visual de recurrencias (Diaria, Semanal, Mensual), filtros por categoría, contador diario en la barra lateral y vinculación directa con notas.
+- **Sistema nativo:** instancia única, inicio automático opcional con Windows, notificaciones nativas + sonido + *Posponer*/*Completar*, bandeja del sistema (System Tray) y respaldos SQLite/JSON desde Preferencias.
 
 ## Comandos principales
 
@@ -23,7 +25,7 @@ Aplicación de escritorio ligera construida con **Rust + Tauri v2 + WebView2 nat
 # Instalar dependencias del frontend
 npm install
 
-# Ejecutar en modo desarrollo (ventana nativa de escritorio)
+# Ejecutar en modo desarrollo
 npm run tauri dev
 
 # Ejecutar pruebas unitarias del backend Rust (SQLite + FTS5 + scheduler)
@@ -33,8 +35,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run build
 cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
-# O generar instalador completo de Windows (.exe / NSIS)
-npm run tauri build
+# Generar instalador nativo de Windows (.exe / NSIS)
+npm run tauri -- build --bundles nsis
 ```
 
 ## Atajos de teclado
