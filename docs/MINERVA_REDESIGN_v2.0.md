@@ -28,3 +28,6 @@ Este documento resume la evolución de la aplicación de **NotaCal v1.2** a **Mi
   - Barra lateral armonizada con el tema e iconografía uniforme en **SVG vectorial** (`src/utils/icons.ts`) en toda la aplicación.
 - **Animaciones y transiciones fluidas:**
   - Transiciones suaves (`cubic-bezier(0.22, 1, 0.36, 1)`) al cambiar entre **Notas** y **Agenda**, al cambiar de nota o vista de calendario, y al abrir popovers, modales y paleta rápida (`Ctrl+K`), respetando `prefers-reduced-motion`.
+- **Paneles laterales colapsables y Modo enfoque:**
+  - Botón dedicado en la barra superior de **Notas** y en la cabecera de **Agenda** (`Ctrl+\`) para ocultar/mostrar el panel lateral con animación fluida y persistencia en `localStorage`, ampliando automáticamente el ancho útil del papel (`960 px`) y la cuadrícula del calendario.
+  - **Modo enfoque (`Ctrl+Shift+\` o botón en la barra de navegación):** oculta simultáneamente la barra de navegación y los paneles laterales dejando un botón flotante discreto (*Mostrar menús*) para volver en un clic.

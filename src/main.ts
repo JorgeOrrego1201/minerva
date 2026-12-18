@@ -22,6 +22,9 @@ class MinervaApp {
   private notesView!: NotesView;
   private calendarView!: CalendarView;
   private palette!: CommandPalette;
+  private appShellEl!: HTMLElement;
+  private focusExitBtnEl!: HTMLButtonElement;
+  private focusMode = false;
   private notesRoot!: HTMLElement;
   private calendarRoot!: HTMLElement;
   private agendaBadgeEl!: HTMLElement;
@@ -71,6 +74,8 @@ class MinervaApp {
       },
       onGoNotes: () => this.switchTab("notes"),
       onGoCalendar: () => this.switchTab("calendar"),
+      onToggleSidebar: () => this.toggleActiveSidebar(),
+      onToggleFocusMode: () => this.toggleFocusMode(),
       onToggleTheme: () => {
         document.querySelector<HTMLButtonElement>("#btn-theme-toggle")?.click();
       },
@@ -86,7 +91,7 @@ class MinervaApp {
   private renderAppShell(): void {
     const app = document.querySelector<HTMLElement>("#app")!;
     app.innerHTML = `
-      <div class="app-shell">
+      <div class="app-shell" id="app-shell">
         <nav class="nav-rail" aria-label="Navegación principal">
           <div class="rail-brand" title="Minerva — Notas y Recordatorios">
             ${icons.minervaMark(21)}
@@ -106,6 +111,7 @@ class MinervaApp {
           </div>
 
           <div class="rail-bottom">
+            <button class="rail-icon-btn" id="btn-focus-mode" title="Modo enfoque: ocultar todos los menús laterales (Ctrl+Shift+\\)">${icons.maximizeFocus(17)}</button>
             <button class="rail-icon-btn" id="btn-quick-palette" title="Paleta rápida (Ctrl+K)">${icons.search(17)}</button>
             <button class="rail-icon-btn" id="btn-theme-toggle" title="Cambiar tema claro/oscuro">${icons.sunMoon(17)}</button>
             <button class="rail-icon-btn" id="btn-settings" title="Preferencias y copias de seguridad">${icons.settings(17)}</button>
@@ -118,10 +124,15 @@ class MinervaApp {
         </main>
       </div>
 
+      <button class="focus-exit-pill hidden" id="btn-exit-focus" title="Salir del modo enfoque (Ctrl+Shift+\\)">
+        ${icons.panelLeft(14)} <span>Mostrar menús</span>
+      </button>
       <div id="alert-toast-stack" class="alert-toast-stack" aria-live="polite"></div>
       <div id="settings-overlay" class="modal-overlay hidden"></div>
     `;
 
+    this.appShellEl = document.querySelector("#app-shell")!;
+    this.focusExitBtnEl = document.querySelector("#btn-exit-focus")!;
     this.notesRoot = document.querySelector("#view-notes")!;
     this.calendarRoot = document.querySelector("#view-calendar")!;
     this.agendaBadgeEl = document.querySelector("#agenda-today-badge")!;
@@ -134,6 +145,14 @@ class MinervaApp {
       btn.addEventListener("click", () => {
         this.switchTab(btn.dataset.tab as ActiveTab);
       });
+    });
+
+    document.querySelector("#btn-focus-mode")!.addEventListener("click", () => {
+      this.toggleFocusMode();
+    });
+
+    this.focusExitBtnEl.addEventListener("click", () => {
+      this.toggleFocusMode(false);
     });
 
     document.querySelector("#btn-quick-palette")!.addEventListener("click", () => {
@@ -157,7 +176,15 @@ class MinervaApp {
 
     document.addEventListener("keydown", (e) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      if (e.key.toLowerCase() === "k") {
+      const isBackslash = e.key === "\\" || e.key === "|" || e.code === "Backslash";
+      if (isBackslash) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          this.toggleFocusMode();
+        } else {
+          this.toggleActiveSidebar();
+        }
+      } else if (e.key.toLowerCase() === "k") {
         e.preventDefault();
         this.palette.toggle();
       } else if (e.key === "1") {
@@ -192,6 +219,27 @@ class MinervaApp {
       this.switchTab("calendar");
       this.calendarView.openCreateModal();
     });
+  }
+
+  private toggleActiveSidebar(): void {
+    if (this.activeTab === "notes") {
+      this.notesView.toggleSidebar();
+    } else {
+      this.calendarView.toggleSidebar();
+    }
+  }
+
+  private toggleFocusMode(forceState?: boolean): void {
+    this.focusMode = forceState !== undefined ? forceState : !this.focusMode;
+    this.appShellEl.classList.toggle("focus-mode", this.focusMode);
+    this.focusExitBtnEl.classList.toggle("hidden", !this.focusMode);
+    if (this.focusMode) {
+      this.notesView.toggleSidebar(true);
+      this.calendarView.toggleSidebar(true);
+    } else {
+      this.notesView.toggleSidebar(false);
+      this.calendarView.toggleSidebar(false);
+    }
   }
 
   private switchTab(tab: ActiveTab): void {

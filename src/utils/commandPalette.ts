@@ -21,6 +21,8 @@ export interface CommandPaletteSources {
   onNewReminder: () => void;
   onGoNotes: () => void;
   onGoCalendar: () => void;
+  onToggleSidebar: () => void;
+  onToggleFocusMode: () => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
 }
@@ -156,6 +158,24 @@ export class CommandPalette {
         subtitle: "Cambiar al calendario (Ctrl+2)",
         keywords: "calendario agenda recordatorios",
         run: () => this.sources.onGoCalendar(),
+      },
+      {
+        id: "act-toggle-sidebar",
+        group: "Acciones",
+        icon: "◧",
+        title: "Ocultar / mostrar panel lateral",
+        subtitle: "Ampliar espacio para notas o calendario (Ctrl+\\)",
+        keywords: "ocultar mostrar panel lateral sidebar menu espacio",
+        run: () => this.sources.onToggleSidebar(),
+      },
+      {
+        id: "act-focus-mode",
+        group: "Acciones",
+        icon: "⛶",
+        title: "Modo enfoque (ocultar todos los menús)",
+        subtitle: "Oculta la barra de navegación y el panel lateral (Ctrl+Shift+\\)",
+        keywords: "enfoque focus zen pantalla completa ocultar menus barra lateral",
+        run: () => this.sources.onToggleFocusMode(),
       },
       {
         id: "act-theme",

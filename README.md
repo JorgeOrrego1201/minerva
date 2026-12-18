@@ -41,6 +41,8 @@ npm run tauri -- build --bundles nsis
 
 ## Atajos de teclado
 - `Ctrl + K`: Abrir **Paleta rápida** (buscar notas, recordatorios y acciones)
+- `Ctrl + \`: Ocultar / mostrar el **panel lateral** de Notas o Calendario
+- `Ctrl + Shift + \`: Activar / salir del **Modo enfoque** (oculta todos los paneles laterales)
 - `Ctrl + 1`: Cambiar a **Notas**
 - `Ctrl + 2`: Cambiar a **Calendario / Agenda**
 - `Ctrl + N`: Crear nueva nota o nuevo recordatorio (según la vista activa)

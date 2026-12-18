@@ -91,9 +91,12 @@ export class NotesView {
   private saveTimer: number | null = null;
   private searchTimer: number | null = null;
   private isHydrating = false;
+  private sidebarCollapsed = false;
   private onNotesChanged?: (notes: Note[]) => void;
 
   // DOM refs
+  private layoutEl!: HTMLElement;
+  private sidebarToggleBtns: HTMLButtonElement[] = [];
   private folderListEl!: HTMLElement;
   private notesListEl!: HTMLElement;
   private listHeadingEl!: HTMLElement;
@@ -188,6 +191,33 @@ export class NotesView {
     return this.notes;
   }
 
+  public toggleSidebar(forceState?: boolean): void {
+    this.sidebarCollapsed =
+      forceState !== undefined ? forceState : !this.sidebarCollapsed;
+    this.applySidebarState();
+    try {
+      localStorage.setItem("minerva.notesSidebarCollapsed", String(this.sidebarCollapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  public isSidebarCollapsed(): boolean {
+    return this.sidebarCollapsed;
+  }
+
+  private applySidebarState(): void {
+    this.layoutEl.classList.toggle("sidebar-collapsed", this.sidebarCollapsed);
+    const tip = this.sidebarCollapsed
+      ? "Mostrar panel de notas (Ctrl+\\)"
+      : "Ocultar panel de notas (Ctrl+\\)";
+    this.sidebarToggleBtns.forEach((btn) => {
+      btn.classList.toggle("active", this.sidebarCollapsed);
+      btn.title = tip;
+      btn.setAttribute("aria-pressed", String(this.sidebarCollapsed));
+    });
+  }
+
   private renderShell(): void {
     const gridCells: string[] = [];
     for (let r = 1; r <= TABLE_GRID_ROWS; r++) {
@@ -199,7 +229,7 @@ export class NotesView {
     }
 
     this.root.innerHTML = `
-      <div class="notes-layout">
+      <div class="notes-layout" id="notes-layout">
         <aside class="notes-sidebar">
           <div class="notes-sidebar-header">
             <button class="btn btn-primary btn-block" id="btn-new-note">
@@ -237,6 +267,7 @@ export class NotesView {
 
         <section class="editor-area">
           <div class="editor-empty-state" id="editor-empty-state">
+            <button class="icon-btn empty-sidebar-toggle" data-toggle-notes-sidebar title="Ocultar panel de notas (Ctrl+\\)">${icons.panelLeft(16)}</button>
             <div class="empty-icon-ring">${icons.notes(28)}</div>
             <h3>Tu espacio de escritura</h3>
             <p>Crea una nota con tipografía personalizada, interlineado, listas, tablas dinámicas e imágenes.</p>
@@ -253,6 +284,7 @@ export class NotesView {
             </div>
 
             <div class="editor-topbar">
+              <button class="icon-btn sidebar-toggle-btn" data-toggle-notes-sidebar title="Ocultar panel de notas (Ctrl+\\)">${icons.panelLeft(16)}</button>
               <input id="note-title-input" class="note-title-input" type="text" placeholder="Sin título..." />
               <div class="editor-topbar-actions">
                 <select id="note-folder-select" class="select-compact" title="Carpeta"></select>
@@ -501,6 +533,10 @@ export class NotesView {
       </div>
     `;
 
+    this.layoutEl = this.root.querySelector("#notes-layout")!;
+    this.sidebarToggleBtns = Array.from(
+      this.root.querySelectorAll<HTMLButtonElement>("[data-toggle-notes-sidebar]")
+    );
     this.folderListEl = this.root.querySelector("#folder-list")!;
     this.notesListEl = this.root.querySelector("#notes-list")!;
     this.listHeadingEl = this.root.querySelector("#notes-list-heading")!;
@@ -659,6 +695,16 @@ export class NotesView {
     this.root
       .querySelector("#btn-empty-new-note")!
       .addEventListener("click", () => this.createNewNote());
+
+    this.sidebarToggleBtns.forEach((btn) => {
+      btn.addEventListener("click", () => this.toggleSidebar());
+    });
+    try {
+      this.sidebarCollapsed = localStorage.getItem("minerva.notesSidebarCollapsed") === "true";
+    } catch {
+      this.sidebarCollapsed = false;
+    }
+    this.applySidebarState();
 
     this.searchInputEl.addEventListener("input", () => {
       this.searchQuery = this.searchInputEl.value;

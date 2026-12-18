@@ -54,7 +54,10 @@ export class CalendarView {
   private agendaFilter: "pending" | "completed" | "all" = "pending";
   private nowLineTimer: number | null = null;
   private suppressNextClick = false;
+  private sidebarCollapsed = false;
 
+  private layoutEl!: HTMLElement;
+  private sidebarToggleBtn!: HTMLButtonElement;
   private rangeTitleEl!: HTMLElement;
   private miniCalEl!: HTMLElement;
   private upcomingEl!: HTMLElement;
@@ -108,6 +111,30 @@ export class CalendarView {
     return this.events;
   }
 
+  public toggleSidebar(forceState?: boolean): void {
+    this.sidebarCollapsed =
+      forceState !== undefined ? forceState : !this.sidebarCollapsed;
+    this.applySidebarState();
+    try {
+      localStorage.setItem("minerva.calSidebarCollapsed", String(this.sidebarCollapsed));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  public isSidebarCollapsed(): boolean {
+    return this.sidebarCollapsed;
+  }
+
+  private applySidebarState(): void {
+    this.layoutEl.classList.toggle("sidebar-collapsed", this.sidebarCollapsed);
+    this.sidebarToggleBtn.classList.toggle("active", this.sidebarCollapsed);
+    this.sidebarToggleBtn.title = this.sidebarCollapsed
+      ? "Mostrar panel del calendario (Ctrl+\\)"
+      : "Ocultar panel del calendario (Ctrl+\\)";
+    this.sidebarToggleBtn.setAttribute("aria-pressed", String(this.sidebarCollapsed));
+  }
+
   public openEventById(eventId: string): void {
     const ev = this.events.find((e) => e.id === eventId);
     if (!ev) return;
@@ -133,7 +160,7 @@ export class CalendarView {
 
   private renderShell(): void {
     this.root.innerHTML = `
-      <div class="calendar-layout">
+      <div class="calendar-layout" id="calendar-layout">
         <aside class="calendar-sidebar">
           <button class="btn btn-primary btn-block" id="btn-create-event">
             ${icons.plus(15)} <span>Crear recordatorio</span>
@@ -164,6 +191,7 @@ export class CalendarView {
         <section class="calendar-main">
           <header class="calendar-header">
             <div class="cal-nav-group">
+              <button class="icon-btn sidebar-toggle-btn" id="btn-toggle-cal-sidebar" title="Ocultar panel del calendario (Ctrl+\\)">${icons.panelLeft(16)}</button>
               <button class="btn btn-ghost btn-sm" id="btn-cal-today">Hoy</button>
               <div class="nav-arrows">
                 <button class="icon-btn" id="btn-cal-prev" title="Anterior">${icons.chevronLeft(16)}</button>
@@ -188,6 +216,8 @@ export class CalendarView {
       </div>
     `;
 
+    this.layoutEl = this.root.querySelector("#calendar-layout")!;
+    this.sidebarToggleBtn = this.root.querySelector("#btn-toggle-cal-sidebar")!;
     this.rangeTitleEl = this.root.querySelector("#cal-range-title")!;
     this.miniCalEl = this.root.querySelector("#mini-cal-mount")!;
     this.upcomingEl = this.root.querySelector("#upcoming-list")!;
@@ -198,6 +228,14 @@ export class CalendarView {
     this.root.querySelector("#btn-create-event")!.addEventListener("click", () => {
       this.openCreateModal({ date: this.focusDate });
     });
+
+    this.sidebarToggleBtn.addEventListener("click", () => this.toggleSidebar());
+    try {
+      this.sidebarCollapsed = localStorage.getItem("minerva.calSidebarCollapsed") === "true";
+    } catch {
+      this.sidebarCollapsed = false;
+    }
+    this.applySidebarState();
 
     this.root.querySelector("#btn-cal-today")!.addEventListener("click", () => {
       this.focusDate = new Date();

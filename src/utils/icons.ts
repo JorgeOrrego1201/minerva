@@ -31,6 +31,13 @@ export const icons = {
       s
     ),
   plus: (s = 15) => svg(`<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>`, s),
+  panelLeft: (s = 16) =>
+    svg(`<rect x="3" y="3" width="18" height="18" rx="2.5"/><line x1="9" y1="3" x2="9" y2="21"/>`, s),
+  maximizeFocus: (s = 16) =>
+    svg(
+      `<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>`,
+      s
+    ),
   chevronDown: (s = 13) => svg(`<polyline points="6 9 12 15 18 9"/>`, s),
   chevronLeft: (s = 16) => svg(`<polyline points="15 18 9 12 15 6"/>`, s),
   chevronRight: (s = 16) => svg(`<polyline points="9 18 15 12 9 6"/>`, s),

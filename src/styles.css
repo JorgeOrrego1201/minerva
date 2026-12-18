@@ -194,6 +194,46 @@ body,
   gap: 18px;
   user-select: none;
   z-index: 10;
+  overflow: hidden;
+  transition: width 240ms var(--ease-fluid), padding 240ms var(--ease-fluid), opacity 180ms ease, border-color 200ms ease;
+}
+
+.app-shell.focus-mode .nav-rail {
+  width: 0;
+  padding-left: 0;
+  padding-right: 0;
+  opacity: 0;
+  border-right-color: transparent;
+  pointer-events: none;
+}
+
+.focus-exit-pill {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  animation: toastSlideIn 200ms var(--ease-fluid);
+  transition: background 0.14s, border-color 0.14s, transform 0.14s;
+}
+
+.focus-exit-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  transform: translateY(-1px);
 }
 
 .rail-brand {
@@ -468,6 +508,33 @@ body,
   display: flex;
   flex-direction: column;
   height: 100%;
+  overflow: hidden;
+  transition: width 240ms var(--ease-fluid), opacity 180ms ease, border-color 200ms ease;
+}
+
+.notes-layout.sidebar-collapsed .notes-sidebar {
+  width: 0;
+  opacity: 0;
+  border-right-color: transparent;
+  pointer-events: none;
+}
+
+.notes-layout.sidebar-collapsed .editor-paper {
+  max-width: 960px;
+}
+
+.editor-area {
+  position: relative;
+}
+
+.empty-sidebar-toggle {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+}
+
+.sidebar-toggle-btn {
+  flex-shrink: 0;
 }
 
 .notes-sidebar-header {
@@ -1363,6 +1430,7 @@ body,
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
   padding: 42px 54px;
+  transition: max-width 240ms var(--ease-fluid);
 }
 
 .notacal-prosemirror {
@@ -1554,6 +1622,18 @@ body,
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;
+  overflow-x: hidden;
+  transition: width 240ms var(--ease-fluid), padding 240ms var(--ease-fluid), opacity 180ms ease, border-color 200ms ease;
+}
+
+.calendar-layout.sidebar-collapsed .calendar-sidebar {
+  width: 0;
+  padding-left: 0;
+  padding-right: 0;
+  opacity: 0;
+  border-right-color: transparent;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .mini-cal-card {
@@ -2749,6 +2829,7 @@ body,
   .link-context-bar,
   .find-bar,
   .editor-statusbar,
+  .focus-exit-pill,
   .alert-toast-stack {
     display: none !important;
   }
