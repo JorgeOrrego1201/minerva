@@ -1,0 +1,774 @@
+import { api } from "../api";
+import {
+  CATEGORY_PRESETS,
+  type CalendarViewMode,
+  type DisplayEvent,
+  type Note,
+  type ReminderEvent,
+} from "../types";
+import {
+  MONTHS_ES,
+  MONTHS_SHORT_ES,
+  WEEKDAYS_MINI_ES,
+  WEEKDAYS_SHORT_ES,
+  addDays,
+  buildMonthGrid,
+  escapeHtml,
+  expandRecurringEventsForRange,
+  formatFullDateEs,
+  formatTimeHM,
+  isSameDay,
+  pad2,
+  parseLocalIso,
+  recurrenceLabelEs,
+  remindBeforeLabelEs,
+  startOfWeekMonday,
+  toDateKey,
+} from "../utils/date";
+import { showStatusToast } from "../utils/dialogs";
+import { EventModal, type EventModalDefaults } from "./eventModal";
+
+const HOUR_HEIGHT = 54;
+
+interface PositionedEvent {
+  ev: DisplayEvent;
+  topPx: number;
+  heightPx: number;
+  col: number;
+  totalCols: number;
+}
+
+export class CalendarView {
+  private root: HTMLElement;
+  private events: ReminderEvent[] = [];
+  private getNotes: () => Note[];
+  private onOpenNote: (noteId: string) => void;
+  private onTodayCountChanged?: (count: number) => void;
+  private modal: EventModal;
+
+  private viewMode: CalendarViewMode = "month";
+  private focusDate = new Date();
+  private miniMonthDate = new Date();
+  private enabledCategories = new Set<string>(CATEGORY_PRESETS.map((c) => c.name));
+  private agendaFilter: "pending" | "completed" | "all" = "pending";
+  private nowLineTimer: number | null = null;
+
+  private rangeTitleEl!: HTMLElement;
+  private miniCalEl!: HTMLElement;
+  private upcomingEl!: HTMLElement;
+  private mainBodyEl!: HTMLElement;
+
+  constructor(
+    root: HTMLElement,
+    getNotes: () => Note[],
+    onOpenNote: (noteId: string) => void,
+    onTodayCountChanged?: (count: number) => void
+  ) {
+    this.root = root;
+    this.getNotes = getNotes;
+    this.onOpenNote = onOpenNote;
+    this.onTodayCountChanged = onTodayCountChanged;
+    this.modal = new EventModal(
+      () => this.refresh(),
+      (noteId) => this.onOpenNote(noteId)
+    );
+    this.renderShell();
+    this.bindEvents();
+  }
+
+  public async load(): Promise<void> {
+    await this.refresh();
+    if (!this.nowLineTimer) {
+      this.nowLineTimer = window.setInterval(() => {
+        if (this.viewMode === "week" || this.viewMode === "day") {
+          this.updateNowLine();
+        }
+      }, 60_000);
+    }
+  }
+
+  public async refresh(): Promise<void> {
+    this.events = await api.listEvents();
+    this.emitTodayPendingCount();
+    this.renderMiniCalendar();
+    this.renderUpcoming();
+    this.renderMainView();
+  }
+
+  public openCreateModal(defaults: EventModalDefaults = {}): void {
+    this.modal.open(
+      { date: defaults.date ?? this.focusDate, startHour: defaults.startHour, event: defaults.event },
+      this.getNotes()
+    );
+  }
+
+  private emitTodayPendingCount(): void {
+    const today = new Date();
+    const todayKey = toDateKey(today);
+    const expanded = expandRecurringEventsForRange(this.events, today, today);
+    const count = expanded.filter(
+      (ev) =>
+        ev.status !== "COMPLETED" &&
+        ev.startAt.slice(0, 10) <= todayKey &&
+        ev.endAt.slice(0, 10) >= todayKey
+    ).length;
+    this.onTodayCountChanged?.(count);
+  }
+
+  private renderShell(): void {
+    this.root.innerHTML = `
+      <div class="calendar-layout">
+        <aside class="calendar-sidebar">
+          <button class="btn btn-primary btn-block" id="btn-create-event">
+            <span class="icon-plus">+</span> Crear recordatorio
+          </button>
+
+          <div class="mini-cal-card" id="mini-cal-mount"></div>
+
+          <div class="cal-sidebar-section">
+            <div class="section-label">Calendarios / Categorías</div>
+            <div class="category-filters" id="category-filters">
+              ${CATEGORY_PRESETS.map(
+                (c) => `
+                  <label class="cat-filter-item">
+                    <input type="checkbox" checked data-cat-filter="${c.name}" />
+                    <span class="dot" style="background:${c.color}"></span>
+                    <span>${c.name}</span>
+                  </label>`
+              ).join("")}
+            </div>
+          </div>
+
+          <div class="cal-sidebar-section upcoming-section">
+            <div class="section-label">Próximos recordatorios</div>
+            <div class="upcoming-list" id="upcoming-list"></div>
+          </div>
+        </aside>
+
+        <section class="calendar-main">
+          <header class="calendar-header">
+            <div class="cal-nav-group">
+              <button class="btn btn-ghost btn-sm" id="btn-cal-today">Hoy</button>
+              <div class="nav-arrows">
+                <button class="icon-btn" id="btn-cal-prev" title="Anterior">‹</button>
+                <button class="icon-btn" id="btn-cal-next" title="Siguiente">›</button>
+              </div>
+              <h2 class="cal-range-title" id="cal-range-title"></h2>
+            </div>
+
+            <div class="cal-actions-group">
+              <div class="segmented-control" id="view-switcher">
+                <button class="seg-btn active" data-view="month">Mes</button>
+                <button class="seg-btn" data-view="week">Semana</button>
+                <button class="seg-btn" data-view="day">Día</button>
+                <button class="seg-btn" data-view="agenda">Agenda</button>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-test-notif" title="Enviar notificación de prueba">🔔 Probar alerta</button>
+            </div>
+          </header>
+
+          <div class="calendar-body" id="calendar-body"></div>
+        </section>
+      </div>
+    `;
+
+    this.rangeTitleEl = this.root.querySelector("#cal-range-title")!;
+    this.miniCalEl = this.root.querySelector("#mini-cal-mount")!;
+    this.upcomingEl = this.root.querySelector("#upcoming-list")!;
+    this.mainBodyEl = this.root.querySelector("#calendar-body")!;
+  }
+
+  private bindEvents(): void {
+    this.root.querySelector("#btn-create-event")!.addEventListener("click", () => {
+      this.openCreateModal({ date: this.focusDate });
+    });
+
+    this.root.querySelector("#btn-cal-today")!.addEventListener("click", () => {
+      this.focusDate = new Date();
+      this.miniMonthDate = new Date();
+      this.renderMiniCalendar();
+      this.renderMainView();
+    });
+
+    this.root.querySelector("#btn-cal-prev")!.addEventListener("click", () => this.stepRange(-1));
+    this.root.querySelector("#btn-cal-next")!.addEventListener("click", () => this.stepRange(1));
+
+    this.root.querySelector("#view-switcher")!.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-view]");
+      if (!btn) return;
+      this.setViewMode(btn.dataset.view as CalendarViewMode);
+    });
+
+    this.root.querySelector("#btn-test-notif")!.addEventListener("click", async () => {
+      try {
+        await api.sendTestNotification();
+        showStatusToast("Notificación de prueba enviada", "success");
+      } catch (err) {
+        showStatusToast(`Error enviando notificación: ${err}`, "error");
+      }
+    });
+
+    this.root.querySelectorAll<HTMLInputElement>("[data-cat-filter]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const cat = chk.dataset.catFilter!;
+        if (chk.checked) this.enabledCategories.add(cat);
+        else this.enabledCategories.delete(cat);
+        this.renderMiniCalendar();
+        this.renderUpcoming();
+        this.renderMainView();
+      });
+    });
+  }
+
+  private setViewMode(mode: CalendarViewMode): void {
+    this.viewMode = mode;
+    this.root.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.view === mode);
+    });
+    this.renderMainView();
+  }
+
+  private stepRange(dir: -1 | 1): void {
+    const d = new Date(this.focusDate);
+    if (this.viewMode === "month") {
+      d.setMonth(d.getMonth() + dir);
+    } else if (this.viewMode === "week") {
+      d.setDate(d.getDate() + dir * 7);
+    } else {
+      d.setDate(d.getDate() + dir);
+    }
+    this.focusDate = d;
+    this.miniMonthDate = new Date(d.getFullYear(), d.getMonth(), 1);
+    this.renderMiniCalendar();
+    this.renderMainView();
+  }
+
+  private getFilteredEvents(): ReminderEvent[] {
+    return this.events.filter((ev) => {
+      if (this.enabledCategories.has(ev.category)) return true;
+      const isPreset = CATEGORY_PRESETS.some((p) => p.name === ev.category);
+      return !isPreset && this.enabledCategories.has("General");
+    });
+  }
+
+  private eventsForDay(dateKey: string, list: DisplayEvent[]): DisplayEvent[] {
+    return list
+      .filter((ev) => ev.startAt.slice(0, 10) <= dateKey && ev.endAt.slice(0, 10) >= dateKey)
+      .sort((a, b) => {
+        if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+        return a.startAt.localeCompare(b.startAt);
+      });
+  }
+
+  // ==================== MINI CALENDAR ====================
+
+  private renderMiniCalendar(): void {
+    const year = this.miniMonthDate.getFullYear();
+    const month = this.miniMonthDate.getMonth();
+    const days = buildMonthGrid(year, month);
+    const today = new Date();
+    const filtered = this.getFilteredEvents();
+    const expanded = expandRecurringEventsForRange(filtered, days[0], days[days.length - 1]);
+
+    const daysWithEvents = new Set<string>();
+    expanded.forEach((ev) => {
+      if (ev.status !== "COMPLETED") {
+        daysWithEvents.add(ev.startAt.slice(0, 10));
+      }
+    });
+
+    this.miniCalEl.innerHTML = `
+      <div class="mini-cal-header">
+        <span class="mini-cal-title">${MONTHS_ES[month]} ${year}</span>
+        <div class="mini-cal-arrows">
+          <button class="icon-btn-xs" id="mini-prev">‹</button>
+          <button class="icon-btn-xs" id="mini-next">›</button>
+        </div>
+      </div>
+      <div class="mini-cal-weekdays">
+        ${WEEKDAYS_MINI_ES.map((w) => `<span>${w}</span>`).join("")}
+      </div>
+      <div class="mini-cal-grid">
+        ${days
+          .map((d) => {
+            const key = toDateKey(d);
+            const otherMonth = d.getMonth() !== month;
+            const isToday = isSameDay(d, today);
+            const isSelected = isSameDay(d, this.focusDate);
+            const hasEvent = daysWithEvents.has(key);
+            return `
+              <button class="mini-day ${otherMonth ? "muted" : ""} ${isToday ? "today" : ""} ${isSelected ? "selected" : ""}" data-mini-date="${key}">
+                <span>${d.getDate()}</span>
+                ${hasEvent ? `<span class="mini-dot"></span>` : ""}
+              </button>`;
+          })
+          .join("")}
+      </div>
+    `;
+
+    this.miniCalEl.querySelector("#mini-prev")!.addEventListener("click", () => {
+      this.miniMonthDate = new Date(year, month - 1, 1);
+      this.renderMiniCalendar();
+    });
+    this.miniCalEl.querySelector("#mini-next")!.addEventListener("click", () => {
+      this.miniMonthDate = new Date(year, month + 1, 1);
+      this.renderMiniCalendar();
+    });
+    this.miniCalEl.querySelectorAll<HTMLButtonElement>("[data-mini-date]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [y, m, day] = btn.dataset.miniDate!.split("-").map(Number);
+        this.focusDate = new Date(y, m - 1, day);
+        this.miniMonthDate = new Date(y, m - 1, 1);
+        this.renderMiniCalendar();
+        this.renderMainView();
+      });
+    });
+  }
+
+  // ==================== UPCOMING SIDEBAR (LOCAL TIMEZONE FIX) ====================
+
+  private renderUpcoming(): void {
+    const todayKey = toDateKey(new Date());
+    const upcoming = this.getFilteredEvents()
+      .filter((ev) => ev.status !== "COMPLETED" && ev.endAt.slice(0, 10) >= todayKey)
+      .slice(0, 6);
+
+    if (upcoming.length === 0) {
+      this.upcomingEl.innerHTML = `<div class="list-empty-sm">Sin recordatorios pendientes</div>`;
+      return;
+    }
+
+    this.upcomingEl.innerHTML = upcoming
+      .map((ev) => {
+        const d = parseLocalIso(ev.startAt);
+        const dateLabel = `${d.getDate()} ${MONTHS_SHORT_ES[d.getMonth()]}`;
+        const timeLabel = ev.allDay ? "Todo el día" : formatTimeHM(ev.startAt);
+        return `
+          <div class="upcoming-item" data-up-id="${ev.id}">
+            <button class="check-circle" data-complete-id="${ev.id}" title="Completar">✓</button>
+            <div class="upcoming-info">
+              <div class="upcoming-title">${escapeHtml(ev.title)}</div>
+              <div class="upcoming-meta">
+                <span class="dot" style="background:${escapeHtml(ev.color)}"></span>
+                <span>${dateLabel} · ${timeLabel}</span>
+              </div>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    this.upcomingEl.querySelectorAll<HTMLButtonElement>("[data-complete-id]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await api.completeEvent(btn.dataset.completeId!);
+        await this.refresh();
+      });
+    });
+
+    this.upcomingEl.querySelectorAll<HTMLElement>("[data-up-id]").forEach((item) => {
+      item.addEventListener("click", () => {
+        const ev = this.events.find((x) => x.id === item.dataset.upId);
+        if (ev) this.openCreateModal({ event: ev });
+      });
+    });
+  }
+
+  // ==================== MAIN VIEW DISPATCH ====================
+
+  private renderMainView(): void {
+    const filtered = this.getFilteredEvents();
+    if (this.viewMode === "month") {
+      this.rangeTitleEl.textContent = `${MONTHS_ES[this.focusDate.getMonth()]} de ${this.focusDate.getFullYear()}`;
+      this.renderMonthView(filtered);
+    } else if (this.viewMode === "week") {
+      const start = startOfWeekMonday(this.focusDate);
+      const end = addDays(start, 6);
+      if (start.getMonth() === end.getMonth()) {
+        this.rangeTitleEl.textContent = `${start.getDate()} – ${end.getDate()} de ${MONTHS_ES[start.getMonth()].toLowerCase()} de ${start.getFullYear()}`;
+      } else {
+        this.rangeTitleEl.textContent = `${start.getDate()} ${MONTHS_SHORT_ES[start.getMonth()]} – ${end.getDate()} ${MONTHS_SHORT_ES[end.getMonth()]} ${end.getFullYear()}`;
+      }
+      this.renderWeekView(start, filtered);
+    } else if (this.viewMode === "day") {
+      this.rangeTitleEl.textContent = formatFullDateEs(this.focusDate);
+      this.renderDayView(this.focusDate, filtered);
+    } else {
+      this.rangeTitleEl.textContent = "Agenda de recordatorios";
+      this.renderAgendaView(filtered);
+    }
+  }
+
+  // ==================== MONTH VIEW (WITH RECURRING PROJECTION) ====================
+
+  private renderMonthView(events: ReminderEvent[]): void {
+    const year = this.focusDate.getFullYear();
+    const month = this.focusDate.getMonth();
+    const days = buildMonthGrid(year, month);
+    const today = new Date();
+    const expanded = expandRecurringEventsForRange(events, days[0], days[days.length - 1]);
+
+    this.mainBodyEl.innerHTML = `
+      <div class="month-view">
+        <div class="month-weekdays">
+          ${WEEKDAYS_SHORT_ES.map((w) => `<div class="month-wd-cell">${w}</div>`).join("")}
+        </div>
+        <div class="month-grid">
+          ${days
+            .map((d) => {
+              const key = toDateKey(d);
+              const other = d.getMonth() !== month;
+              const isToday = isSameDay(d, today);
+              const dayEvents = this.eventsForDay(key, expanded);
+              const visible = dayEvents.slice(0, 3);
+              const overflow = dayEvents.length - visible.length;
+              return `
+                <div class="month-cell ${other ? "other-month" : ""} ${isToday ? "is-today" : ""}" data-cell-date="${key}">
+                  <div class="month-cell-header">
+                    <span class="day-number ${isToday ? "today-badge" : ""}">${d.getDate()}</span>
+                  </div>
+                  <div class="month-cell-events">
+                    ${visible
+                      .map((ev) => {
+                        const completed = ev.status === "COMPLETED";
+                        const projected = Boolean(ev.isProjected);
+                        const timeTxt = ev.allDay ? "" : `<span class="chip-time">${formatTimeHM(ev.startAt)}</span>`;
+                        const tip = projected
+                          ? `${ev.title} (Ocurrencia recurrente)`
+                          : ev.title;
+                        return `
+                          <button class="event-chip ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${ev.id}" style="--ev-color:${escapeHtml(ev.color)}" title="${escapeHtml(tip)}">
+                            ${timeTxt}
+                            <span class="chip-title">${escapeHtml(ev.title)}</span>
+                            ${ev.recurrenceRule !== "NONE" ? `<span class="chip-rec">↻</span>` : ""}
+                          </button>`;
+                      })
+                      .join("")}
+                    ${
+                      overflow > 0
+                        ? `<button class="overflow-link" data-overflow-date="${key}">+${overflow} más</button>`
+                        : ""
+                    }
+                  </div>
+                </div>`;
+            })
+            .join("")}
+        </div>
+      </div>
+    `;
+
+    this.mainBodyEl.querySelectorAll<HTMLElement>("[data-cell-date]").forEach((cell) => {
+      cell.addEventListener("click", (e) => {
+        if ((e.target as HTMLElement).closest("[data-ev-id], [data-overflow-date]")) return;
+        const [y, m, day] = cell.dataset.cellDate!.split("-").map(Number);
+        this.openCreateModal({ date: new Date(y, m - 1, day), startHour: 9 });
+      });
+    });
+
+    this.mainBodyEl.querySelectorAll<HTMLElement>("[data-ev-id]").forEach((chip) => {
+      chip.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const ev = this.events.find((x) => x.id === chip.dataset.evId);
+        if (ev) this.openCreateModal({ event: ev });
+      });
+    });
+
+    this.mainBodyEl.querySelectorAll<HTMLElement>("[data-overflow-date]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const [y, m, day] = btn.dataset.overflowDate!.split("-").map(Number);
+        this.focusDate = new Date(y, m - 1, day);
+        this.setViewMode("day");
+      });
+    });
+  }
+
+  // ==================== WEEK & DAY TIME GRID ====================
+
+  private renderWeekView(weekStart: Date, events: ReminderEvent[]): void {
+    const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+    this.renderTimeGrid(days, events);
+  }
+
+  private renderDayView(day: Date, events: ReminderEvent[]): void {
+    this.renderTimeGrid([day], events);
+  }
+
+  private renderTimeGrid(days: Date[], events: ReminderEvent[]): void {
+    const today = new Date();
+    const hours = Array.from({ length: 24 }, (_, h) => h);
+    const colStyle = `grid-template-columns: 60px repeat(${days.length}, minmax(0, 1fr))`;
+    const expanded = expandRecurringEventsForRange(events, days[0], days[days.length - 1]);
+
+    const allDayRowHtml = days
+      .map((d) => {
+        const key = toDateKey(d);
+        const allDayEvs = this.eventsForDay(key, expanded).filter((e) => e.allDay);
+        return `
+          <div class="allday-col" data-allday-date="${key}">
+            ${allDayEvs
+              .map(
+                (ev) => `
+                  <button class="event-chip ${ev.status === "COMPLETED" ? "completed" : ""} ${ev.isProjected ? "projected" : ""}" data-ev-id="${ev.id}" style="--ev-color:${escapeHtml(ev.color)}">
+                    <span class="chip-title">${escapeHtml(ev.title)}</span>
+                  </button>`
+              )
+              .join("")}
+          </div>`;
+      })
+      .join("");
+
+    const dayColumnsHtml = days
+      .map((d) => {
+        const key = toDateKey(d);
+        const timed = this.eventsForDay(key, expanded).filter((e) => !e.allDay);
+        const positioned = layoutTimedEvents(timed);
+        const isToday = isSameDay(d, today);
+
+        return `
+          <div class="time-day-col ${isToday ? "is-today-col" : ""}" data-col-date="${key}" style="height:${24 * HOUR_HEIGHT}px">
+            ${hours
+              .map(
+                (h) =>
+                  `<div class="hour-slot" data-slot-date="${key}" data-slot-hour="${h}" style="height:${HOUR_HEIGHT}px"></div>`
+              )
+              .join("")}
+            ${isToday ? `<div class="now-line" id="cal-now-line"><span class="now-dot"></span></div>` : ""}
+            ${positioned
+              .map((p) => {
+                const widthPct = 100 / p.totalCols;
+                const leftPct = p.col * widthPct;
+                const completed = p.ev.status === "COMPLETED";
+                const projected = Boolean(p.ev.isProjected);
+                return `
+                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${p.ev.id}"
+                       style="top:${p.topPx}px;height:${p.heightPx}px;left:calc(${leftPct}% + 2px);width:calc(${widthPct}% - 4px);--ev-color:${escapeHtml(p.ev.color)}">
+                    <div class="teb-title">${escapeHtml(p.ev.title)}</div>
+                    <div class="teb-time">${formatTimeHM(p.ev.startAt)} – ${formatTimeHM(p.ev.endAt)}${p.ev.recurrenceRule !== "NONE" ? " · ↻" : ""}</div>
+                    ${days.length === 1 && p.ev.description ? `<div class="teb-desc">${escapeHtml(p.ev.description)}</div>` : ""}
+                  </div>`;
+              })
+              .join("")}
+          </div>`;
+      })
+      .join("");
+
+    this.mainBodyEl.innerHTML = `
+      <div class="timegrid-view">
+        <div class="timegrid-header" style="${colStyle}">
+          <div class="time-gutter-head">Hora</div>
+          ${days
+            .map((d) => {
+              const wd = WEEKDAYS_SHORT_ES[d.getDay() === 0 ? 6 : d.getDay() - 1];
+              const isToday = isSameDay(d, today);
+              return `
+                <div class="tg-day-head ${isToday ? "is-today" : ""}">
+                  <span class="tg-wd">${wd}</span>
+                  <span class="tg-num ${isToday ? "today-badge" : ""}">${d.getDate()}</span>
+                </div>`;
+            })
+            .join("")}
+        </div>
+
+        <div class="timegrid-allday" style="${colStyle}">
+          <div class="allday-label">Todo el día</div>
+          ${allDayRowHtml}
+        </div>
+
+        <div class="timegrid-scroll" id="timegrid-scroll">
+          <div class="timegrid-body" style="${colStyle}">
+            <div class="time-gutter" style="height:${24 * HOUR_HEIGHT}px">
+              ${hours
+                .map(
+                  (h) =>
+                    `<div class="gutter-hour" style="height:${HOUR_HEIGHT}px"><span>${pad2(h)}:00</span></div>`
+                )
+                .join("")}
+            </div>
+            ${dayColumnsHtml}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.updateNowLine();
+
+    const scrollEl = this.mainBodyEl.querySelector<HTMLElement>("#timegrid-scroll");
+    if (scrollEl) {
+      scrollEl.scrollTop = 7.5 * HOUR_HEIGHT;
+    }
+
+    this.mainBodyEl.querySelectorAll<HTMLElement>("[data-slot-date]").forEach((slot) => {
+      slot.addEventListener("click", () => {
+        const [y, m, day] = slot.dataset.slotDate!.split("-").map(Number);
+        const hr = Number(slot.dataset.slotHour);
+        this.openCreateModal({ date: new Date(y, m - 1, day), startHour: hr });
+      });
+    });
+
+    this.mainBodyEl.querySelectorAll<HTMLElement>("[data-ev-id]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const ev = this.events.find((x) => x.id === el.dataset.evId);
+        if (ev) this.openCreateModal({ event: ev });
+      });
+    });
+  }
+
+  private updateNowLine(): void {
+    const line = this.mainBodyEl.querySelector<HTMLElement>("#cal-now-line");
+    if (!line) return;
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    line.style.top = `${(mins / 60) * HOUR_HEIGHT}px`;
+  }
+
+  // ==================== AGENDA VIEW ====================
+
+  private renderAgendaView(events: ReminderEvent[]): void {
+    const list = events.filter((ev) => {
+      if (this.agendaFilter === "pending") return ev.status !== "COMPLETED";
+      if (this.agendaFilter === "completed") return ev.status === "COMPLETED";
+      return true;
+    });
+
+    const groups = new Map<string, ReminderEvent[]>();
+    for (const ev of list) {
+      const key = ev.startAt.slice(0, 10);
+      const arr = groups.get(key) ?? [];
+      arr.push(ev);
+      groups.set(key, arr);
+    }
+
+    const sortedDates = Array.from(groups.keys()).sort();
+
+    this.mainBodyEl.innerHTML = `
+      <div class="agenda-view">
+        <div class="agenda-toolbar">
+          <div class="segmented-control">
+            <button class="seg-btn ${this.agendaFilter === "pending" ? "active" : ""}" data-af="pending">Pendientes</button>
+            <button class="seg-btn ${this.agendaFilter === "completed" ? "active" : ""}" data-af="completed">Completados</button>
+            <button class="seg-btn ${this.agendaFilter === "all" ? "active" : ""}" data-af="all">Todos</button>
+          </div>
+        </div>
+        <div class="agenda-list">
+          ${
+            sortedDates.length === 0
+              ? `<div class="agenda-empty">No hay recordatorios en esta vista. ¡Crea uno con el botón "+ Crear recordatorio"!</div>`
+              : sortedDates
+                  .map((dateKey) => {
+                    const [y, m, d] = dateKey.split("-").map(Number);
+                    const dateObj = new Date(y, m - 1, d);
+                    const dayItems = groups.get(dateKey)!;
+                    return `
+                      <div class="agenda-group">
+                        <div class="agenda-date-heading">${formatFullDateEs(dateObj)}</div>
+                        ${dayItems
+                          .map((ev) => {
+                            const completed = ev.status === "COMPLETED";
+                            const rec = recurrenceLabelEs(ev.recurrenceRule);
+                            const alertTxt = remindBeforeLabelEs(ev.remindBeforeMinutes);
+                            return `
+                              <div class="agenda-card ${completed ? "completed" : ""}" data-ag-ev="${ev.id}">
+                                <button class="check-circle ${completed ? "checked" : ""}" data-ag-complete="${ev.id}" title="Completar / Reactivar">✓</button>
+                                <span class="agenda-color-bar" style="background:${escapeHtml(ev.color)}"></span>
+                                <div class="agenda-card-main">
+                                  <div class="agenda-card-title">${escapeHtml(ev.title)}</div>
+                                  ${ev.description ? `<div class="agenda-card-desc">${escapeHtml(ev.description)}</div>` : ""}
+                                  <div class="agenda-card-badges">
+                                    <span class="badge">${ev.allDay ? "Todo el día" : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`}</span>
+                                    <span class="badge">${escapeHtml(ev.category)}</span>
+                                    <span class="badge">🔔 ${alertTxt}</span>
+                                    ${rec ? `<span class="badge">↻ ${rec}</span>` : ""}
+                                    ${ev.linkedNoteId ? `<button class="badge badge-link" data-ag-note="${ev.linkedNoteId}">📝 Ver nota</button>` : ""}
+                                  </div>
+                                </div>
+                              </div>`;
+                          })
+                          .join("")}
+                      </div>`;
+                  })
+                  .join("")
+          }
+        </div>
+      </div>
+    `;
+
+    this.mainBodyEl.querySelectorAll<HTMLButtonElement>("[data-af]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.agendaFilter = btn.dataset.af as "pending" | "completed" | "all";
+        this.renderMainView();
+      });
+    });
+
+    this.mainBodyEl.querySelectorAll<HTMLButtonElement>("[data-ag-complete]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await api.completeEvent(btn.dataset.agComplete!);
+        await this.refresh();
+      });
+    });
+
+    this.mainBodyEl.querySelectorAll<HTMLButtonElement>("[data-ag-note]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.onOpenNote(btn.dataset.agNote!);
+      });
+    });
+
+    this.mainBodyEl.querySelectorAll<HTMLElement>("[data-ag-ev]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const ev = this.events.find((x) => x.id === card.dataset.agEv);
+        if (ev) this.openCreateModal({ event: ev });
+      });
+    });
+  }
+}
+
+function layoutTimedEvents(events: DisplayEvent[]): PositionedEvent[] {
+  const items = events.map((ev) => {
+    const s = parseLocalIso(ev.startAt);
+    const e = parseLocalIso(ev.endAt);
+    const startMins = s.getHours() * 60 + s.getMinutes();
+    let endMins = e.getHours() * 60 + e.getMinutes();
+    if (endMins <= startMins) endMins = Math.min(24 * 60, startMins + 45);
+    return {
+      ev,
+      startMins,
+      endMins,
+      topPx: (startMins / 60) * HOUR_HEIGHT,
+      heightPx: Math.max(24, ((endMins - startMins) / 60) * HOUR_HEIGHT),
+      col: 0,
+      totalCols: 1,
+    };
+  });
+
+  items.sort((a, b) => a.startMins - b.startMins || b.endMins - a.endMins);
+  const colEnds: number[] = [];
+  for (const item of items) {
+    let placed = -1;
+    for (let c = 0; c < colEnds.length; c++) {
+      if (colEnds[c] <= item.startMins) {
+        placed = c;
+        colEnds[c] = item.endMins;
+        break;
+      }
+    }
+    if (placed === -1) {
+      placed = colEnds.length;
+      colEnds.push(item.endMins);
+    }
+    item.col = placed;
+  }
+
+  for (const a of items) {
+    let maxCol = a.col;
+    for (const b of items) {
+      if (a.startMins < b.endMins && b.startMins < a.endMins) {
+        if (b.col > maxCol) maxCol = b.col;
+      }
+    }
+    a.totalCols = maxCol + 1;
+  }
+
+  return items;
+}
