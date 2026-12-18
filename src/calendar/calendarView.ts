@@ -52,6 +52,7 @@ export class CalendarView {
   private enabledCategories = new Set<string>(CATEGORY_PRESETS.map((c) => c.name));
   private agendaFilter: "pending" | "completed" | "all" = "pending";
   private nowLineTimer: number | null = null;
+  private suppressNextClick = false;
 
   private rangeTitleEl!: HTMLElement;
   private miniCalEl!: HTMLElement;
@@ -100,6 +101,20 @@ export class CalendarView {
       { date: defaults.date ?? this.focusDate, startHour: defaults.startHour, event: defaults.event },
       this.getNotes()
     );
+  }
+
+  public getAllEvents(): ReminderEvent[] {
+    return this.events;
+  }
+
+  public openEventById(eventId: string): void {
+    const ev = this.events.find((e) => e.id === eventId);
+    if (!ev) return;
+    this.focusDate = parseLocalIso(ev.startAt);
+    this.miniMonthDate = new Date(this.focusDate.getFullYear(), this.focusDate.getMonth(), 1);
+    this.renderMiniCalendar();
+    this.renderMainView();
+    this.openCreateModal({ event: ev });
   }
 
   private emitTodayPendingCount(): void {
@@ -436,7 +451,7 @@ export class CalendarView {
                           ? `${ev.title} (Ocurrencia recurrente)`
                           : ev.title;
                         return `
-                          <button class="event-chip ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${ev.id}" style="--ev-color:${escapeHtml(ev.color)}" title="${escapeHtml(tip)}">
+                          <button class="event-chip ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${ev.id}" draggable="${!projected}" style="--ev-color:${escapeHtml(ev.color)}" title="${escapeHtml(tip)}">
                             ${timeTxt}
                             <span class="chip-title">${escapeHtml(ev.title)}</span>
                             ${ev.recurrenceRule !== "NONE" ? `<span class="chip-rec">↻</span>` : ""}
@@ -462,6 +477,22 @@ export class CalendarView {
         const [y, m, day] = cell.dataset.cellDate!.split("-").map(Number);
         this.openCreateModal({ date: new Date(y, m - 1, day), startHour: 9 });
       });
+
+      cell.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        cell.classList.add("drop-target");
+      });
+      cell.addEventListener("dragleave", () => {
+        cell.classList.remove("drop-target");
+      });
+      cell.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        cell.classList.remove("drop-target");
+        const evId = e.dataTransfer?.getData("text/plain");
+        if (!evId) return;
+        await this.moveEventToDate(evId, cell.dataset.cellDate!);
+      });
     });
 
     this.mainBodyEl.querySelectorAll<HTMLElement>("[data-ev-id]").forEach((chip) => {
@@ -469,6 +500,18 @@ export class CalendarView {
         e.stopPropagation();
         const ev = this.events.find((x) => x.id === chip.dataset.evId);
         if (ev) this.openCreateModal({ event: ev });
+      });
+      chip.addEventListener("dragstart", (e) => {
+        if (chip.getAttribute("draggable") !== "true") {
+          e.preventDefault();
+          return;
+        }
+        e.dataTransfer?.setData("text/plain", chip.dataset.evId!);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        chip.classList.add("dragging");
+      });
+      chip.addEventListener("dragend", () => {
+        chip.classList.remove("dragging");
       });
     });
 
@@ -540,11 +583,12 @@ export class CalendarView {
                 const completed = p.ev.status === "COMPLETED";
                 const projected = Boolean(p.ev.isProjected);
                 return `
-                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${p.ev.id}"
+                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${p.ev.id}" draggable="${!projected}"
                        style="top:${p.topPx}px;height:${p.heightPx}px;left:calc(${leftPct}% + 2px);width:calc(${widthPct}% - 4px);--ev-color:${escapeHtml(p.ev.color)}">
                     <div class="teb-title">${escapeHtml(p.ev.title)}</div>
                     <div class="teb-time">${formatTimeHM(p.ev.startAt)} – ${formatTimeHM(p.ev.endAt)}${p.ev.recurrenceRule !== "NONE" ? " · ↻" : ""}</div>
                     ${days.length === 1 && p.ev.description ? `<div class="teb-desc">${escapeHtml(p.ev.description)}</div>` : ""}
+                    ${!projected ? `<div class="resize-handle" data-resize-id="${p.ev.id}" title="Arrastra para cambiar la duración"></div>` : ""}
                   </div>`;
               })
               .join("")}
@@ -599,19 +643,195 @@ export class CalendarView {
 
     this.mainBodyEl.querySelectorAll<HTMLElement>("[data-slot-date]").forEach((slot) => {
       slot.addEventListener("click", () => {
+        if (this.suppressNextClick) {
+          this.suppressNextClick = false;
+          return;
+        }
         const [y, m, day] = slot.dataset.slotDate!.split("-").map(Number);
         const hr = Number(slot.dataset.slotHour);
         this.openCreateModal({ date: new Date(y, m - 1, day), startHour: hr });
       });
     });
 
+    // Drop target on entire day column for 15-min precision drag & drop
+    this.mainBodyEl.querySelectorAll<HTMLElement>(".time-day-col").forEach((colEl) => {
+      colEl.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        colEl.classList.add("drop-col-active");
+      });
+      colEl.addEventListener("dragleave", (e) => {
+        if (!colEl.contains(e.relatedTarget as Node | null)) {
+          colEl.classList.remove("drop-col-active");
+        }
+      });
+      colEl.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        colEl.classList.remove("drop-col-active");
+        const evId = e.dataTransfer?.getData("text/plain");
+        if (!evId) return;
+        const rect = colEl.getBoundingClientRect();
+        const relY = Math.max(0, Math.min(24 * HOUR_HEIGHT - 1, e.clientY - rect.top));
+        const rawMinutes = (relY / HOUR_HEIGHT) * 60;
+        const snappedMinutes = Math.min(23 * 60 + 45, Math.max(0, Math.round(rawMinutes / 15) * 15));
+        await this.moveEventToDateAndMinute(evId, colEl.dataset.colDate!, snappedMinutes);
+      });
+    });
+
     this.mainBodyEl.querySelectorAll<HTMLElement>("[data-ev-id]").forEach((el) => {
       el.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (this.suppressNextClick) {
+          this.suppressNextClick = false;
+          return;
+        }
         const ev = this.events.find((x) => x.id === el.dataset.evId);
         if (ev) this.openCreateModal({ event: ev });
       });
+
+      el.addEventListener("dragstart", (e) => {
+        if (el.getAttribute("draggable") !== "true") {
+          e.preventDefault();
+          return;
+        }
+        e.dataTransfer?.setData("text/plain", el.dataset.evId!);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        el.classList.add("dragging");
+      });
+      el.addEventListener("dragend", () => {
+        el.classList.remove("dragging");
+      });
     });
+
+    // Bottom-edge duration resize (15-min snap)
+    this.mainBodyEl.querySelectorAll<HTMLElement>("[data-resize-id]").forEach((handle) => {
+      handle.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const evId = handle.dataset.resizeId!;
+        const ev = this.events.find((x) => x.id === evId);
+        const block = handle.closest<HTMLElement>(".time-event-block");
+        if (!ev || !block) return;
+
+        const startDt = parseLocalIso(ev.startAt);
+        const endDt = parseLocalIso(ev.endAt);
+        const startMins = startDt.getHours() * 60 + startDt.getMinutes();
+        const origEndMins = Math.max(startMins + 15, endDt.getHours() * 60 + endDt.getMinutes());
+        const originY = e.clientY;
+        const timeLabelEl = block.querySelector<HTMLElement>(".teb-time");
+        let latestEndMins = origEndMins;
+
+        block.classList.add("resizing");
+
+        const onMove = (me: PointerEvent) => {
+          const deltaPx = me.clientY - originY;
+          const deltaMins = (deltaPx / HOUR_HEIGHT) * 60;
+          const snapped = Math.round((origEndMins + deltaMins) / 15) * 15;
+          latestEndMins = Math.min(23 * 60 + 59, Math.max(startMins + 15, snapped));
+          const newHeight = Math.max(20, ((latestEndMins - startMins) / 60) * HOUR_HEIGHT);
+          block.style.height = `${newHeight}px`;
+          if (timeLabelEl) {
+            const eh = Math.floor(latestEndMins / 60);
+            const em = latestEndMins % 60;
+            timeLabelEl.textContent = `${formatTimeHM(ev.startAt)} – ${pad2(eh)}:${pad2(em)}${ev.recurrenceRule !== "NONE" ? " · ↻" : ""}`;
+          }
+        };
+
+        const onUp = async () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          block.classList.remove("resizing");
+          this.suppressNextClick = true;
+          window.setTimeout(() => {
+            this.suppressNextClick = false;
+          }, 120);
+
+          if (latestEndMins !== origEndMins) {
+            const datePart = ev.startAt.slice(0, 10);
+            const eh = Math.floor(latestEndMins / 60);
+            const em = latestEndMins % 60;
+            const newEndAt = `${datePart}T${pad2(eh)}:${pad2(em)}:00`;
+            await this.persistMovedEvent(ev, ev.startAt, newEndAt, "Duración actualizada");
+          }
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+    });
+  }
+
+  private async moveEventToDate(evId: string, targetDateKey: string): Promise<void> {
+    const ev = this.events.find((x) => x.id === evId);
+    if (!ev) return;
+    if (ev.startAt.slice(0, 10) === targetDateKey) return;
+
+    const startTime = ev.startAt.slice(11, 19) || "09:00:00";
+    const endTime = ev.endAt.slice(11, 19) || "10:00:00";
+    const newStartAt = `${targetDateKey}T${startTime}`;
+    const newEndAt = `${targetDateKey}T${endTime}`;
+    await this.persistMovedEvent(ev, newStartAt, newEndAt, `Movido al ${targetDateKey}`);
+  }
+
+  private async moveEventToDateAndMinute(
+    evId: string,
+    targetDateKey: string,
+    startTotalMins: number
+  ): Promise<void> {
+    const ev = this.events.find((x) => x.id === evId);
+    if (!ev) return;
+
+    const origStart = parseLocalIso(ev.startAt);
+    const origEnd = parseLocalIso(ev.endAt);
+    const durMins = Math.max(
+      30,
+      Math.round((origEnd.getTime() - origStart.getTime()) / 60_000)
+    );
+    const endTotalMins = Math.min(23 * 60 + 59, startTotalMins + durMins);
+
+    const sh = Math.floor(startTotalMins / 60);
+    const sm = startTotalMins % 60;
+    const eh = Math.floor(endTotalMins / 60);
+    const em = endTotalMins % 60;
+
+    const newStartAt = `${targetDateKey}T${pad2(sh)}:${pad2(sm)}:00`;
+    const newEndAt = `${targetDateKey}T${pad2(eh)}:${pad2(em)}:00`;
+    if (newStartAt === ev.startAt && newEndAt === ev.endAt) return;
+
+    await this.persistMovedEvent(
+      ev,
+      newStartAt,
+      newEndAt,
+      `Reprogramado a las ${pad2(sh)}:${pad2(sm)}`
+    );
+  }
+
+  private async persistMovedEvent(
+    ev: ReminderEvent,
+    startAt: string,
+    endAt: string,
+    toastMsg: string
+  ): Promise<void> {
+    try {
+      await api.updateEvent({
+        id: ev.id,
+        title: ev.title,
+        description: ev.description,
+        startAt,
+        endAt,
+        allDay: ev.allDay,
+        color: ev.color,
+        category: ev.category,
+        recurrenceRule: ev.recurrenceRule,
+        remindBeforeMinutes: ev.remindBeforeMinutes,
+        status: ev.status,
+        linkedNoteId: ev.linkedNoteId,
+      });
+      await this.refresh();
+      showStatusToast(toastMsg, "success");
+    } catch (err) {
+      showStatusToast(`No se pudo reprogramar: ${err}`, "error");
+    }
   }
 
   private updateNowLine(): void {
