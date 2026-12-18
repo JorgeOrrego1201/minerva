@@ -274,6 +274,24 @@ export const api = {
     return invoke("open_data_folder");
   },
 
+  async getAutostartEnabled(): Promise<boolean> {
+    if (!isTauri()) return false;
+    return invoke<boolean>("get_autostart_enabled");
+  },
+
+  async setAutostartEnabled(enabled: boolean): Promise<boolean> {
+    if (!isTauri()) return enabled;
+    return invoke<boolean>("set_autostart_enabled", { enabled });
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (!isTauri()) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    return invoke("open_external_url", { url });
+  },
+
   async sendTestNotification(): Promise<void> {
     if (!isTauri()) return;
     return invoke("send_test_notification");

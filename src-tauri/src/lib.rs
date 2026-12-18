@@ -48,13 +48,18 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.unminimize();
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }))
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                Some(vec!["--autostart"]),
+            ));
     }
 
     builder
@@ -91,6 +96,17 @@ pub fn run() {
             }
 
             scheduler::start_scheduler(app.handle().clone(), db.clone());
+
+            // When launched automatically at Windows startup with --autostart, start silently in tray
+            let launched_via_autostart = std::env::args().any(|a| a == "--autostart");
+            if launched_via_autostart {
+                let minimize = db.get_settings().map(|s| s.minimize_to_tray).unwrap_or(true);
+                if minimize {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.hide();
+                    }
+                }
+            }
 
             Ok(())
         })
@@ -140,6 +156,9 @@ pub fn run() {
             commands::export_backup_json,
             commands::create_sqlite_backup,
             commands::open_data_folder,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled,
+            commands::open_external_url,
             commands::send_test_notification,
         ])
         .run(tauri::generate_context!())

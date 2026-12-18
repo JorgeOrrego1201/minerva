@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use tauri::{AppHandle, State};
+#[cfg(desktop)]
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
 use crate::db::models::{
@@ -193,6 +195,77 @@ pub fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
             .arg(&dir)
             .spawn()
             .map_err(|e| format!("No se pudo abrir el gestor de archivos: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    #[cfg(desktop)]
+    {
+        app.autolaunch()
+            .is_enabled()
+            .map_err(|e| format!("No se pudo consultar el inicio automático: {e}"))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    #[cfg(desktop)]
+    {
+        let manager = app.autolaunch();
+        if enabled {
+            manager
+                .enable()
+                .map_err(|e| format!("No se pudo activar el inicio automático: {e}"))?;
+        } else {
+            manager
+                .disable()
+                .map_err(|e| format!("No se pudo desactivar el inicio automático: {e}"))?;
+        }
+        manager
+            .is_enabled()
+            .map_err(|e| format!("No se pudo verificar el estado de inicio automático: {e}"))
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, enabled);
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
+        return Err("Solo se permiten enlaces http://, https:// o mailto:".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir el enlace: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir el enlace: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir el enlace: {e}"))?;
     }
     Ok(())
 }
