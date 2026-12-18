@@ -1,0 +1,153 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub sort_order: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub id: String,
+    pub folder_id: Option<String>,
+    pub title: String,
+    pub content_html: String,
+    pub content_plain: String,
+    pub is_pinned: bool,
+    pub deleted_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateNoteInput {
+    pub folder_id: Option<String>,
+    pub title: Option<String>,
+    pub content_html: Option<String>,
+    pub content_plain: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateNoteInput {
+    pub id: String,
+    pub folder_id: Option<String>,
+    pub title: String,
+    pub content_html: String,
+    pub content_plain: String,
+    pub is_pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderEvent {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    /// Local naive ISO datetime: YYYY-MM-DDTHH:MM:SS
+    pub start_at: String,
+    /// Local naive ISO datetime: YYYY-MM-DDTHH:MM:SS
+    pub end_at: String,
+    pub all_day: bool,
+    pub color: String,
+    pub category: String,
+    /// NONE | DAILY | WEEKLY | MONTHLY
+    pub recurrence_rule: String,
+    /// Minutes before start_at (or 09:00 for all_day) to trigger alert; -1 disables alerts
+    pub remind_before_minutes: i64,
+    /// PENDING | COMPLETED | SNOOZED
+    pub status: String,
+    pub snooze_until: Option<String>,
+    pub last_notified_at: Option<String>,
+    pub linked_note_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateEventInput {
+    pub title: String,
+    pub description: Option<String>,
+    pub start_at: String,
+    pub end_at: String,
+    pub all_day: bool,
+    pub color: Option<String>,
+    pub category: Option<String>,
+    pub recurrence_rule: Option<String>,
+    pub remind_before_minutes: Option<i64>,
+    pub linked_note_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEventInput {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub start_at: String,
+    pub end_at: String,
+    pub all_day: bool,
+    pub color: String,
+    pub category: String,
+    pub recurrence_rule: String,
+    pub remind_before_minutes: i64,
+    pub status: String,
+    pub linked_note_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub theme: String,
+    pub minimize_to_tray: bool,
+    pub sound_enabled: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "light".to_string(),
+            minimize_to_tray: true,
+            sound_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataInfo {
+    pub db_path: String,
+    pub data_dir: String,
+    pub db_size_bytes: u64,
+    pub notes_count: i64,
+    pub trashed_notes_count: i64,
+    pub events_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSnapshot {
+    pub exported_at: String,
+    pub app_version: String,
+    pub folders: Vec<Folder>,
+    pub notes: Vec<Note>,
+    pub events: Vec<ReminderEvent>,
+    pub settings: AppSettings,
+}
