@@ -6,6 +6,12 @@ import TextStyle from "@tiptap/extension-text-style";
 import Color from "@tiptap/extension-color";
 import Highlight from "@tiptap/extension-highlight";
 import FontFamily from "@tiptap/extension-font-family";
+import Image from "@tiptap/extension-image";
+import Link from "@tiptap/extension-link";
+import Table from "@tiptap/extension-table";
+import TableCell from "@tiptap/extension-table-cell";
+import TableHeader from "@tiptap/extension-table-header";
+import TableRow from "@tiptap/extension-table-row";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -13,7 +19,7 @@ import { FontSize } from "./fontSizeExtension";
 import { api } from "../api";
 import type { Folder, Note } from "../types";
 import { escapeHtml, formatRelativeDateEs } from "../utils/date";
-import { confirmDialog, folderDialog, showStatusToast } from "../utils/dialogs";
+import { confirmDialog, folderDialog, linkDialog, showStatusToast } from "../utils/dialogs";
 
 const FONT_FAMILIES = [
   { label: "Predeterminada", value: "" },
@@ -78,6 +84,9 @@ export class NotesView {
   private saveStatusEl!: HTMLElement;
   private wordCountEl!: HTMLElement;
   private toolbarEl!: HTMLElement;
+  private linkBarEl!: HTMLElement;
+  private linkBarUrlEl!: HTMLElement;
+  private imageFileInputEl!: HTMLInputElement;
   private findBarEl!: HTMLElement;
   private findInputEl!: HTMLInputElement;
   private replaceInputEl!: HTMLInputElement;
@@ -308,7 +317,32 @@ export class NotesView {
               <div class="tb-group">
                 <button class="tb-btn" data-cmd="blockquote" title="Cita">❝</button>
                 <button class="tb-btn" data-cmd="hr" title="Línea divisoria">―</button>
+                <button class="tb-btn" data-cmd="link" title="Insertar / editar enlace">🔗</button>
+                <div class="color-picker-wrap">
+                  <button class="tb-btn" id="btn-table-menu" title="Insertar / editar tabla">⊞</button>
+                  <div class="dropdown-menu hidden" id="table-popover">
+                    <button data-table-cmd="insert">Insertar tabla (3×3)</button>
+                    <button data-table-cmd="addRowAfter">Añadir fila debajo</button>
+                    <button data-table-cmd="addColAfter">Añadir columna derecha</button>
+                    <button data-table-cmd="delRow">Eliminar fila</button>
+                    <button data-table-cmd="delCol">Eliminar columna</button>
+                    <button data-table-cmd="toggleHeader">Alternar encabezado</button>
+                    <button data-table-cmd="deleteTable" class="danger-link">Eliminar tabla</button>
+                  </div>
+                </div>
+                <button class="tb-btn" id="btn-insert-image" title="Insertar imagen (o pega con Ctrl+V)">🖼</button>
+                <input type="file" id="note-image-file-input" accept="image/*" class="hidden" />
                 <button class="tb-btn" data-cmd="clearFormat" title="Limpiar formato">Tx</button>
+              </div>
+            </div>
+
+            <div class="link-context-bar hidden" id="link-context-bar">
+              <span class="link-bar-label">🔗</span>
+              <span class="link-bar-url" id="link-bar-url"></span>
+              <div class="link-bar-actions">
+                <button class="btn btn-sm btn-primary" id="btn-link-open">Abrir enlace</button>
+                <button class="btn btn-sm btn-ghost" id="btn-link-edit">Editar</button>
+                <button class="btn btn-sm btn-danger-ghost" id="btn-link-remove">Quitar</button>
               </div>
             </div>
 
@@ -351,6 +385,9 @@ export class NotesView {
     this.saveStatusEl = this.root.querySelector("#save-status")!;
     this.wordCountEl = this.root.querySelector("#word-count")!;
     this.toolbarEl = this.root.querySelector("#word-toolbar")!;
+    this.linkBarEl = this.root.querySelector("#link-context-bar")!;
+    this.linkBarUrlEl = this.root.querySelector("#link-bar-url")!;
+    this.imageFileInputEl = this.root.querySelector("#note-image-file-input")!;
     this.findBarEl = this.root.querySelector("#find-bar")!;
     this.findInputEl = this.root.querySelector("#find-input")!;
     this.replaceInputEl = this.root.querySelector("#replace-input")!;
@@ -374,18 +411,81 @@ export class NotesView {
         TextAlign.configure({
           types: ["heading", "paragraph"],
         }),
+        Link.configure({
+          openOnClick: false,
+          autolink: true,
+          linkOnPaste: true,
+          HTMLAttributes: {
+            rel: "noopener noreferrer nofollow",
+            class: "notacal-link",
+            title: "Ctrl+Clic para abrir enlace",
+          },
+        }),
+        Image.configure({
+          inline: false,
+          allowBase64: true,
+          HTMLAttributes: {
+            class: "notacal-image",
+          },
+        }),
+        Table.configure({
+          resizable: true,
+        }),
+        TableRow,
+        TableHeader,
+        TableCell,
         TaskList,
         TaskItem.configure({
           nested: true,
         }),
         Placeholder.configure({
           placeholder:
-            "Empieza a escribir tu nota aquí... Usa la barra superior para viñetas, fuentes, colores y alineación.",
+            "Empieza a escribir tu nota aquí... Usa la barra superior para viñetas, tablas, enlaces, imágenes y formato.",
         }),
       ],
       editorProps: {
         attributes: {
           class: "notacal-prosemirror",
+        },
+        handleClick: (_view, _pos, event) => {
+          const anchor = (event.target as HTMLElement)?.closest<HTMLAnchorElement>("a[href]");
+          if (anchor && (event.ctrlKey || event.metaKey || this.activeNote?.deletedAt)) {
+            event.preventDefault();
+            const href = anchor.getAttribute("href");
+            if (href) {
+              void api.openExternalUrl(href).catch((err) => showStatusToast(String(err), "error"));
+            }
+            return true;
+          }
+          return false;
+        },
+        handlePaste: (_view, event) => {
+          if (this.activeNote?.deletedAt) return false;
+          const items = event.clipboardData?.items;
+          if (!items) return false;
+          for (const item of Array.from(items)) {
+            if (item.type.startsWith("image/")) {
+              const file = item.getAsFile();
+              if (file) {
+                event.preventDefault();
+                void this.insertImageFile(file);
+                return true;
+              }
+            }
+          }
+          return false;
+        },
+        handleDrop: (_view, event) => {
+          if (this.activeNote?.deletedAt) return false;
+          const files = event.dataTransfer?.files;
+          if (!files || files.length === 0) return false;
+          const imageFile = Array.from(files).find((f) => f.type.startsWith("image/"));
+          if (imageFile) {
+            event.preventDefault();
+            void this.insertImageFile(imageFile);
+            return true;
+          }
+          return false;
         },
         handleKeyDown: (_view, event) => {
           if (event.key === "Tab" && this.editor) {
@@ -657,10 +757,78 @@ export class NotesView {
         case "hr":
           chain.setHorizontalRule().run();
           break;
+        case "link":
+          void this.openLinkPrompt();
+          break;
         case "clearFormat":
           chain.unsetAllMarks().clearNodes().run();
           break;
       }
+    });
+
+    // Table popover menu
+    const tableBtn = this.root.querySelector("#btn-table-menu")!;
+    const tablePop = this.root.querySelector("#table-popover")!;
+    tableBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      tablePop.classList.toggle("hidden");
+    });
+    tablePop.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!this.editor || this.activeNote?.deletedAt) return;
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-table-cmd]");
+      if (!btn) return;
+      tablePop.classList.add("hidden");
+      const cmd = btn.dataset.tableCmd;
+      const chain = this.editor.chain().focus();
+      switch (cmd) {
+        case "insert":
+          chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+          break;
+        case "addRowAfter":
+          chain.addRowAfter().run();
+          break;
+        case "addColAfter":
+          chain.addColumnAfter().run();
+          break;
+        case "delRow":
+          chain.deleteRow().run();
+          break;
+        case "delCol":
+          chain.deleteColumn().run();
+          break;
+        case "toggleHeader":
+          chain.toggleHeaderRow().run();
+          break;
+        case "deleteTable":
+          chain.deleteTable().run();
+          break;
+      }
+    });
+
+    // Insert image button & file input
+    this.root.querySelector("#btn-insert-image")!.addEventListener("click", () => {
+      if (this.activeNote?.deletedAt) return;
+      this.imageFileInputEl.value = "";
+      this.imageFileInputEl.click();
+    });
+    this.imageFileInputEl.addEventListener("change", () => {
+      const file = this.imageFileInputEl.files?.[0];
+      if (file) void this.insertImageFile(file);
+    });
+
+    // Link context bar actions
+    this.root.querySelector("#btn-link-open")!.addEventListener("click", () => {
+      const href = this.editor?.getAttributes("link").href as string | undefined;
+      if (href) {
+        void api.openExternalUrl(href).catch((err) => showStatusToast(String(err), "error"));
+      }
+    });
+    this.root.querySelector("#btn-link-edit")!.addEventListener("click", () => {
+      void this.openLinkPrompt();
+    });
+    this.root.querySelector("#btn-link-remove")!.addEventListener("click", () => {
+      this.editor?.chain().focus().extendMarkRange("link").unsetLink().run();
     });
 
     this.root.querySelector<HTMLSelectElement>("#tb-heading")!.addEventListener("change", (e) => {
@@ -745,6 +913,7 @@ export class NotesView {
       textPop.classList.add("hidden");
       hlPop.classList.add("hidden");
       exportMenu.classList.add("hidden");
+      tablePop.classList.add("hidden");
     });
   }
 
@@ -959,6 +1128,14 @@ export class NotesView {
     setActive('[data-cmd="orderedList"]', ed.isActive("orderedList"));
     setActive('[data-cmd="taskList"]', ed.isActive("taskList"));
     setActive('[data-cmd="blockquote"]', ed.isActive("blockquote"));
+    setActive('[data-cmd="link"]', ed.isActive("link"));
+    setActive("#btn-table-menu", ed.isActive("table"));
+
+    const inLink = ed.isActive("link") && !this.activeNote?.deletedAt;
+    this.linkBarEl.classList.toggle("hidden", !inLink);
+    if (inLink) {
+      this.linkBarUrlEl.textContent = (ed.getAttributes("link").href as string) || "";
+    }
 
     setActive('[data-align="left"]', ed.isActive({ textAlign: "left" }));
     setActive('[data-align="center"]', ed.isActive({ textAlign: "center" }));
@@ -1063,6 +1240,38 @@ export class NotesView {
     this.updateFindCount();
   }
 
+  private async openLinkPrompt(): Promise<void> {
+    if (!this.editor || this.activeNote?.deletedAt) return;
+    const currentHref = (this.editor.getAttributes("link").href as string) || "";
+    const result = await linkDialog(currentHref);
+    if (!result) return;
+    if (result.remove) {
+      this.editor.chain().focus().extendMarkRange("link").unsetLink().run();
+      return;
+    }
+    const { empty } = this.editor.state.selection;
+    if (empty && !currentHref) {
+      this.editor
+        .chain()
+        .focus()
+        .insertContent(`<a href="${escapeHtml(result.url)}">${escapeHtml(result.url)}</a>`)
+        .run();
+    } else {
+      this.editor.chain().focus().extendMarkRange("link").setLink({ href: result.url }).run();
+    }
+  }
+
+  private async insertImageFile(file: File): Promise<void> {
+    if (!this.editor || this.activeNote?.deletedAt) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file, 1400);
+      this.editor.chain().focus().setImage({ src: dataUrl, alt: file.name || "Imagen" }).run();
+      showStatusToast("Imagen insertada en la nota", "success");
+    } catch (err) {
+      showStatusToast(`No se pudo insertar la imagen: ${err}`, "error");
+    }
+  }
+
   private exportActiveNote(format: "html" | "txt" | "print"): void {
     if (!this.activeNote || !this.editor) return;
     if (format === "print") {
@@ -1072,7 +1281,7 @@ export class NotesView {
     const safeName = (this.activeNote.title || "nota").replace(/[\\/:*?"<>|]/g, "_");
     const content =
       format === "html"
-        ? `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${escapeHtml(this.activeNote.title)}</title><style>body{font-family:system-ui,sans-serif;max-width:780px;margin:40px auto;line-height:1.6;color:#111827;padding:0 20px;}</style></head><body><h1>${escapeHtml(this.activeNote.title)}</h1>${this.editor.getHTML()}</body></html>`
+        ? `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${escapeHtml(this.activeNote.title)}</title><style>body{font-family:system-ui,sans-serif;max-width:780px;margin:40px auto;line-height:1.6;color:#111827;padding:0 20px;}table{border-collapse:collapse;width:100%;margin:14px 0;}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;}th{background:#f1f5f9;}img{max-width:100%;height:auto;border-radius:6px;}</style></head><body><h1>${escapeHtml(this.activeNote.title)}</h1>${this.editor.getHTML()}</body></html>`
         : `${this.activeNote.title}\n${"=".repeat(this.activeNote.title.length)}\n\n${this.editor.getText()}`;
 
     const blob = new Blob([content], {
@@ -1086,4 +1295,39 @@ export class NotesView {
     URL.revokeObjectURL(url);
     showStatusToast(`Nota exportada como .${format}`, "success");
   }
+}
+
+function compressImageToDataUrl(file: File, maxWidth: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Error leyendo el archivo de imagen"));
+    reader.onload = () => {
+      const rawUrl = String(reader.result || "");
+      // Keep small GIFs/SVGs or images < 150 KB untouched
+      if (file.type === "image/gif" || file.type === "image/svg+xml" || file.size < 150_000) {
+        resolve(rawUrl);
+        return;
+      }
+      const img = new window.Image();
+      img.onerror = () => resolve(rawUrl);
+      img.onload = () => {
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const out = canvas.toDataURL("image/webp", 0.85);
+        resolve(out.length < rawUrl.length ? out : rawUrl);
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
 }

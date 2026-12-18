@@ -133,6 +133,72 @@ export function folderDialog(): Promise<{ name: string; color: string } | null> 
   });
 }
 
+export function linkDialog(currentUrl = ""): Promise<{ url: string; remove?: boolean } | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <h3>${currentUrl ? "Editar enlace" : "Insertar enlace"}</h3>
+          <button class="icon-btn-xs" data-cancel title="Cerrar">✕</button>
+        </div>
+        <form class="modal-body" id="link-dialog-form">
+          <div class="form-field">
+            <label for="ld-url">Dirección URL</label>
+            <input id="ld-url" type="text" required placeholder="https://ejemplo.com" value="${escapeHtml(currentUrl)}" />
+          </div>
+          <div class="modal-footer">
+            <div class="modal-footer-left">
+              ${currentUrl ? `<button type="button" class="btn btn-danger-ghost" id="ld-remove">Quitar enlace</button>` : ""}
+            </div>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-ghost" data-cancel>Cancelar</button>
+              <button type="submit" class="btn btn-primary">Aplicar</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+
+    const cleanup = (val: { url: string; remove?: boolean } | null) => {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+      resolve(val);
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cleanup(null);
+    };
+
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) cleanup(null);
+    });
+    overlay.querySelectorAll("[data-cancel]").forEach((el) => {
+      el.addEventListener("click", () => cleanup(null));
+    });
+    overlay.querySelector("#ld-remove")?.addEventListener("click", () => {
+      cleanup({ url: "", remove: true });
+    });
+
+    const input = overlay.querySelector<HTMLInputElement>("#ld-url")!;
+    overlay.querySelector<HTMLFormElement>("#link-dialog-form")!.addEventListener("submit", (e) => {
+      e.preventDefault();
+      let url = input.value.trim();
+      if (!url) return;
+      if (!/^(https?:\/\/|mailto:)/i.test(url)) {
+        url = `https://${url}`;
+      }
+      cleanup({ url });
+    });
+
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(overlay);
+    input.focus();
+    input.select();
+  });
+}
+
 export function showStatusToast(message: string, variant: "info" | "success" | "error" = "info"): void {
   let host = document.querySelector<HTMLElement>("#status-toast-host");
   if (!host) {
