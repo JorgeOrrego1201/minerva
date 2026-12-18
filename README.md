@@ -49,3 +49,6 @@ npm run tauri -- build --bundles nsis
 - `Ctrl + F`: Buscar y reemplazar dentro de la nota actual
 - `Ctrl + Clic`: Abrir enlace externo dentro de una nota
 - `Tab` / `Shift + Tab`: Aumentar / disminuir sangría en listas
+
+## Licencia
+Este proyecto se distribuye bajo la licencia **GNU General Public License v3.0 (`GPL-3.0-only`)**. Consulta el archivo [LICENSE](LICENSE) para ver los términos completos.
