@@ -35,8 +35,9 @@ notes_app/
 │   │   ├── calendarView.ts          # Vistas Mes, Semana, Día, Agenda y mini-calendario
 │   │   └── eventModal.ts            # Modal de creación/edición de recordatorios
 │   └── utils/
+│       ├── commandPalette.ts        # Paleta rápida global (Ctrl+K)
 │       ├── date.ts                  # Fechas locales, formato ES y proyección de recurrencias
-│       ├── dialogs.ts               # Modales propios (confirm, nueva carpeta, toasts)
+│       ├── dialogs.ts               # Modales propios (confirm, carpeta, enlace, toasts)
 │       └── sound.ts                 # Tono de alerta con Web Audio API
 └── src-tauri/                       # Backend nativo Rust (Tauri v2)
     ├── Cargo.toml                   # Crates y feature `custom-protocol`
