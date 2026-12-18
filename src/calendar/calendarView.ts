@@ -26,6 +26,7 @@ import {
   toDateKey,
 } from "../utils/date";
 import { showStatusToast } from "../utils/dialogs";
+import { icons } from "../utils/icons";
 import { EventModal, type EventModalDefaults } from "./eventModal";
 
 const HOUR_HEIGHT = 54;
@@ -135,7 +136,7 @@ export class CalendarView {
       <div class="calendar-layout">
         <aside class="calendar-sidebar">
           <button class="btn btn-primary btn-block" id="btn-create-event">
-            <span class="icon-plus">+</span> Crear recordatorio
+            ${icons.plus(15)} <span>Crear recordatorio</span>
           </button>
 
           <div class="mini-cal-card" id="mini-cal-mount"></div>
@@ -165,8 +166,8 @@ export class CalendarView {
             <div class="cal-nav-group">
               <button class="btn btn-ghost btn-sm" id="btn-cal-today">Hoy</button>
               <div class="nav-arrows">
-                <button class="icon-btn" id="btn-cal-prev" title="Anterior">‹</button>
-                <button class="icon-btn" id="btn-cal-next" title="Siguiente">›</button>
+                <button class="icon-btn" id="btn-cal-prev" title="Anterior">${icons.chevronLeft(16)}</button>
+                <button class="icon-btn" id="btn-cal-next" title="Siguiente">${icons.chevronRight(16)}</button>
               </div>
               <h2 class="cal-range-title" id="cal-range-title"></h2>
             </div>
@@ -178,7 +179,7 @@ export class CalendarView {
                 <button class="seg-btn" data-view="day">Día</button>
                 <button class="seg-btn" data-view="agenda">Agenda</button>
               </div>
-              <button class="btn btn-ghost btn-sm" id="btn-test-notif" title="Enviar notificación de prueba">🔔 Probar alerta</button>
+              <button class="btn btn-ghost btn-sm" id="btn-test-notif" title="Enviar notificación de prueba">${icons.bell(14)} <span>Probar alerta</span></button>
             </div>
           </header>
 
@@ -411,6 +412,10 @@ export class CalendarView {
       this.rangeTitleEl.textContent = "Agenda de recordatorios";
       this.renderAgendaView(filtered);
     }
+
+    this.mainBodyEl.classList.remove("cal-view-enter");
+    void this.mainBodyEl.offsetWidth;
+    this.mainBodyEl.classList.add("cal-view-enter");
   }
 
   // ==================== MONTH VIEW (WITH RECURRING PROJECTION) ====================

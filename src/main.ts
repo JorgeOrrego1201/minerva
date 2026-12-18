@@ -3,14 +3,15 @@ import { api } from "./api";
 import { CalendarView } from "./calendar/calendarView";
 import { NotesView } from "./editor/notesView";
 import type { AppSettings, ReminderEvent } from "./types";
-import { escapeHtml, formatBytes, formatTimeHM, toDateKey } from "./utils/date";
 import { CommandPalette } from "./utils/commandPalette";
+import { escapeHtml, formatBytes, formatTimeHM, toDateKey } from "./utils/date";
 import { showStatusToast } from "./utils/dialogs";
+import { icons } from "./utils/icons";
 import { playAlertChime } from "./utils/sound";
 
 type ActiveTab = "notes" | "calendar";
 
-class NotaCalApp {
+class MinervaApp {
   private activeTab: ActiveTab = "notes";
   private settings: AppSettings = {
     theme: "light",
@@ -87,42 +88,32 @@ class NotaCalApp {
     app.innerHTML = `
       <div class="app-shell">
         <nav class="nav-rail" aria-label="Navegación principal">
-          <div class="rail-brand" title="NotaCal — Notas y Recordatorios">
-            <span class="brand-logo">N</span>
+          <div class="rail-brand" title="Minerva — Notas y Recordatorios">
+            ${icons.minervaMark(21)}
           </div>
 
           <div class="rail-tabs">
             <button class="rail-btn active" id="tab-notes" data-tab="notes" title="Notas (Ctrl+1)">
-              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="8" y1="13" x2="16" y2="13"></line>
-                <line x1="8" y1="17" x2="13" y2="17"></line>
-              </svg>
+              ${icons.notes(19)}
               <span>Notas</span>
             </button>
 
             <button class="rail-btn" id="tab-calendar" data-tab="calendar" title="Calendario y Recordatorios (Ctrl+2)">
               <span class="rail-badge hidden" id="agenda-today-badge">0</span>
-              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9">
-                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                <line x1="16" y1="2" x2="16" y2="6"></line>
-                <line x1="8" y1="2" x2="8" y2="6"></line>
-                <line x1="3" y1="10" x2="21" y2="10"></line>
-              </svg>
+              ${icons.calendar(19)}
               <span>Agenda</span>
             </button>
           </div>
 
           <div class="rail-bottom">
-            <button class="rail-icon-btn" id="btn-quick-palette" title="Paleta rápida (Ctrl+K)">🔎</button>
-            <button class="rail-icon-btn" id="btn-theme-toggle" title="Cambiar tema claro/oscuro">🌓</button>
-            <button class="rail-icon-btn" id="btn-settings" title="Preferencias y copias de seguridad">⚙</button>
+            <button class="rail-icon-btn" id="btn-quick-palette" title="Paleta rápida (Ctrl+K)">${icons.search(17)}</button>
+            <button class="rail-icon-btn" id="btn-theme-toggle" title="Cambiar tema claro/oscuro">${icons.sunMoon(17)}</button>
+            <button class="rail-icon-btn" id="btn-settings" title="Preferencias y copias de seguridad">${icons.settings(17)}</button>
           </div>
         </nav>
 
         <main class="workspace-container">
-          <div id="view-notes" class="workspace-view"></div>
+          <div id="view-notes" class="workspace-view is-active"></div>
           <div id="view-calendar" class="workspace-view hidden"></div>
         </main>
       </div>
@@ -204,10 +195,20 @@ class NotaCalApp {
   }
 
   private switchTab(tab: ActiveTab): void {
+    if (this.activeTab === tab) return;
     void this.notesView.flushPendingSave();
     this.activeTab = tab;
-    this.notesRoot.classList.toggle("hidden", tab !== "notes");
-    this.calendarRoot.classList.toggle("hidden", tab !== "calendar");
+
+    const incoming = tab === "notes" ? this.notesRoot : this.calendarRoot;
+    const outgoing = tab === "notes" ? this.calendarRoot : this.notesRoot;
+
+    outgoing.classList.remove("is-active");
+    outgoing.classList.add("hidden");
+
+    incoming.classList.remove("hidden", "is-active");
+    void incoming.offsetWidth;
+    incoming.classList.add("is-active");
+
     document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tab);
     });
@@ -228,12 +229,14 @@ class NotaCalApp {
     const card = document.createElement("div");
     card.className = "alert-toast";
     card.style.setProperty("--ev-color", ev.color);
-    const timeStr = ev.allDay ? "Todo el día" : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`;
+    const timeStr = ev.allDay
+      ? "Todo el día"
+      : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`;
 
     card.innerHTML = `
       <div class="alert-toast-head">
-        <span class="alert-bell">🔔 Recordatorio</span>
-        <button class="icon-btn-xs" data-dismiss title="Descartar">✕</button>
+        <span class="alert-bell">${icons.bell(13)} Recordatorio</span>
+        <button class="icon-btn-xs" data-dismiss title="Descartar">${icons.close(13)}</button>
       </div>
       <div class="alert-toast-title">${escapeHtml(ev.title)}</div>
       <div class="alert-toast-meta">${timeStr} · ${escapeHtml(ev.category)}</div>
@@ -283,8 +286,8 @@ class NotaCalApp {
     this.settingsOverlay.innerHTML = `
       <div class="modal-card">
         <div class="modal-header">
-          <h3>Preferencias y Respaldo</h3>
-          <button class="icon-btn-xs" id="set-close">✕</button>
+          <h3>Preferencias de Minerva</h3>
+          <button class="icon-btn-xs" id="set-close">${icons.close(15)}</button>
         </div>
         <div class="modal-body">
           <div class="setting-row">
@@ -301,7 +304,7 @@ class NotaCalApp {
           <label class="setting-row clickable">
             <div>
               <div class="setting-title">Iniciar automáticamente con Windows</div>
-              <div class="setting-desc">Arranca NotaCal en segundo plano al encender el equipo</div>
+              <div class="setting-desc">Arranca Minerva en segundo plano al encender el equipo</div>
             </div>
             <input type="checkbox" id="set-autostart" ${autostartEnabled ? "checked" : ""} />
           </label>
@@ -325,7 +328,7 @@ class NotaCalApp {
           <div class="setting-row">
             <div>
               <div class="setting-title">Notificaciones del sistema</div>
-              <div class="setting-desc">Comprueba que Windows muestre las alertas de NotaCal</div>
+              <div class="setting-desc">Comprueba que Windows muestre las alertas de Minerva</div>
             </div>
             <button class="btn btn-sm btn-ghost" id="set-test-notif">Probar ahora</button>
           </div>
@@ -337,9 +340,9 @@ class NotaCalApp {
               <code class="db-path-code" title="${escapeHtml(dataInfo.dbPath)}">${escapeHtml(dataInfo.dbPath)}</code>
             </div>
             <div class="backup-actions">
-              <button class="btn btn-sm btn-ghost" id="btn-backup-db">💾 Respaldo SQLite (.db)</button>
-              <button class="btn btn-sm btn-ghost" id="btn-backup-json">⤓ Exportar JSON</button>
-              <button class="btn btn-sm btn-ghost" id="btn-open-data-dir">📂 Abrir carpeta</button>
+              <button class="btn btn-sm btn-ghost" id="btn-backup-db">Respaldo SQLite (.db)</button>
+              <button class="btn btn-sm btn-ghost" id="btn-backup-json">Exportar JSON</button>
+              <button class="btn btn-sm btn-ghost" id="btn-open-data-dir">Abrir carpeta</button>
             </div>
           </div>
 
@@ -386,7 +389,7 @@ class NotaCalApp {
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `notacal-backup-${toDateKey(new Date())}.json`;
+        a.download = `minerva-backup-${toDateKey(new Date())}.json`;
         a.click();
         URL.revokeObjectURL(url);
         showStatusToast("Respaldo JSON descargado", "success");
@@ -431,6 +434,6 @@ class NotaCalApp {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  const app = new NotaCalApp();
+  const app = new MinervaApp();
   void app.init();
 });

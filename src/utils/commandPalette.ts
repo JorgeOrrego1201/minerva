@@ -1,5 +1,6 @@
 import type { Note, ReminderEvent } from "../types";
 import { escapeHtml, formatRelativeDateEs, formatTimeHM } from "./date";
+import { icons } from "./icons";
 
 export interface PaletteItem {
   id: string;
@@ -40,7 +41,7 @@ export class CommandPalette {
     this.overlay.innerHTML = `
       <div class="palette-card" role="dialog" aria-modal="true" aria-label="Paleta rápida">
         <div class="palette-search-row">
-          <span class="palette-icon">🔎</span>
+          <span class="palette-icon">${icons.search(16)}</span>
           <input id="palette-input" class="palette-input" type="text" placeholder="Buscar notas, recordatorios o acciones..." autocomplete="off" />
           <kbd class="palette-kbd">Esc</kbd>
         </div>
@@ -170,7 +171,7 @@ export class CommandPalette {
         group: "Acciones",
         icon: "⚙",
         title: "Preferencias, autoinicio y respaldos",
-        subtitle: "Abrir configuración de NotaCal",
+        subtitle: "Abrir configuración de Minerva",
         keywords: "preferencias ajustes configuracion backup respaldo autostart windows",
         run: () => this.sources.onOpenSettings(),
       },
