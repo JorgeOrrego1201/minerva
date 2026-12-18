@@ -194,12 +194,12 @@ impl Database {
             let _trabajo = self.create_folder("Trabajo".into(), "#059669".into())?;
             let _ideas = self.create_folder("Ideas".into(), "#D97706".into())?;
 
-            let welcome_html = r#"<h1>Bienvenido a NotaCal</h1><p>Esta es tu aplicación ligera de escritorio para <strong>escribir notas con formato profesional</strong> y <em>organizar recordatorios</em> con calendario y alertas nativas.</p><h2>Qué puedes hacer en Notas</h2><ul><li><p>Aplicar <strong>negrita</strong>, <em>cursiva</em>, <u>subrayado</u>, <s>tachado</s>, colores y resaltado.</p></li><li><p>Cambiar el <strong>tipo de letra</strong>, tamaño y alineación como en Microsoft Word o LibreOffice.</p></li><li><p>Crear listas con viñetas, listas numeradas y listas de tareas interactivas:</p></li></ul><ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Instalar aplicación nativa con motor Rust</p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Crear mi primer recordatorio en la pestaña Agenda</p></div></li></ul>"#.to_string();
-            let welcome_plain = "Bienvenido a NotaCal. Esta es tu aplicación ligera de escritorio para escribir notas con formato profesional y organizar recordatorios con calendario y alertas nativas.".to_string();
+            let welcome_html = r#"<h1>Bienvenido a Minerva</h1><p>Tu espacio minimalista y ligero para <strong>escribir notas con formato profesional</strong> y <em>organizar recordatorios</em> con calendario y alertas nativas.</p><h2>Qué puedes hacer en Notas</h2><ul><li><p>Aplicar <strong>negrita</strong>, <em>cursiva</em>, <u>subrayado</u>, <s>tachado</s>, colores, resaltado e <strong>interlineado personalizado</strong>.</p></li><li><p>Elegir tipo de fuente, tamaños personalizados, encabezados, tablas dinámicas, enlaces e imágenes pegadas.</p></li><li><p>Crear listas con viñetas, listas numeradas y listas de tareas interactivas:</p></li></ul><ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Instalar Minerva con motor nativo Rust</p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Crear mi primer recordatorio en la pestaña Agenda</p></div></li></ul>"#.to_string();
+            let welcome_plain = "Bienvenido a Minerva. Tu espacio minimalista y ligero para escribir notas con formato profesional y organizar recordatorios con calendario y alertas nativas.".to_string();
 
             let note = self.create_note(CreateNoteInput {
                 folder_id: Some(personal.id),
-                title: Some("Guía rápida de NotaCal".into()),
+                title: Some("Guía rápida de Minerva".into()),
                 content_html: Some(welcome_html),
                 content_plain: Some(welcome_plain),
             })?;
@@ -208,7 +208,7 @@ impl Database {
             let start = (now + Duration::hours(2)).format(DATETIME_FMT).to_string();
             let end = (now + Duration::hours(3)).format(DATETIME_FMT).to_string();
             let _ = self.create_event(CreateEventInput {
-                title: "Revisar mis notas en NotaCal".into(),
+                title: "Revisar mis notas en Minerva".into(),
                 description: Some(
                     "Ejemplo de recordatorio con alerta nativa 15 minutos antes.".into(),
                 ),
@@ -1031,7 +1031,7 @@ impl Database {
             .map_err(|e| format!("No se pudo crear la carpeta de respaldos: {e}"))?;
 
         let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let target = backups_dir.join(format!("notacal-backup-{stamp}.db"));
+        let target = backups_dir.join(format!("minerva-backup-{stamp}.db"));
         let target_str = target.to_string_lossy().to_string();
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;

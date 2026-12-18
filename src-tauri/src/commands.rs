@@ -274,7 +274,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 pub fn send_test_notification(app: AppHandle) -> Result<(), String> {
     app.notification()
         .builder()
-        .title("NotaCal — Alerta de prueba")
+        .title("Minerva — Alerta de prueba")
         .body("Las notificaciones nativas de escritorio están activas y funcionando.")
         .show()
         .map_err(|e| format!("No se pudo enviar la notificación: {e}"))

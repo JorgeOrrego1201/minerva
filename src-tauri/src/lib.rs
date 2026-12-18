@@ -69,7 +69,27 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|e| format!("No se pudo obtener app_data_dir: {e}"))?;
-            let db_path = data_dir.join("notacal.db");
+            let db_path = data_dir.join("minerva.db");
+
+            // Seamless migration from legacy NotaCal database if present
+            if !db_path.exists() {
+                if let Some(parent) = data_dir.parent() {
+                    let legacy_dir = parent.join("com.notacal.desktop");
+                    let legacy_db = legacy_dir.join("notacal.db");
+                    if legacy_db.exists() {
+                        let _ = std::fs::create_dir_all(&data_dir);
+                        let _ = std::fs::copy(&legacy_db, &db_path);
+                        for suffix in ["-wal", "-shm"] {
+                            let src = legacy_dir.join(format!("notacal.db{suffix}"));
+                            if src.exists() {
+                                let dst = data_dir.join(format!("minerva.db{suffix}"));
+                                let _ = std::fs::copy(&src, &dst);
+                            }
+                        }
+                    }
+                }
+            }
+
             let db = Arc::new(Database::open(&db_path)?);
 
             // Restore persisted window geometry safely
@@ -162,5 +182,5 @@ pub fn run() {
             commands::send_test_notification,
         ])
         .run(tauri::generate_context!())
-        .expect("Error ejecutando la aplicación NotaCal");
+        .expect("Error ejecutando la aplicación Minerva");
 }

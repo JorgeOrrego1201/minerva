@@ -1,8 +1,8 @@
 {
-  "name": "notes-reminders-app",
+  "name": "minerva-desktop",
   "private": true,
-  "version": "0.1.0",
-  "description": "Aplicación de escritorio ligera para notas enriquecidas y recordatorios estilo calendario",
+  "version": "2.0.0",
+  "description": "Minerva: aplicación de escritorio ligera y minimalista para notas enriquecidas y recordatorios",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -3,7 +3,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager};
 
 pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let open_item = MenuItem::with_id(app, "open", "Abrir NotaCal", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", "Abrir Minerva", true, None::<&str>)?;
     let new_note_item = MenuItem::with_id(app, "new_note", "Nueva nota", true, None::<&str>)?;
     let new_reminder_item =
         MenuItem::with_id(app, "new_reminder", "Nuevo recordatorio", true, None::<&str>)?;
@@ -15,9 +15,9 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         &[&open_item, &new_note_item, &new_reminder_item, &sep, &quit_item],
     )?;
 
-    let mut builder = TrayIconBuilder::with_id("notacal-tray")
+    let mut builder = TrayIconBuilder::with_id("minerva-tray")
         .menu(&menu)
-        .tooltip("NotaCal — Notas y Recordatorios")
+        .tooltip("Minerva — Notas y Recordatorios")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app),

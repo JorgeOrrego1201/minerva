@@ -1,12 +1,12 @@
 [package]
-name = "notacal"
-version = "0.1.0"
-description = "Aplicación de escritorio ligera para notas enriquecidas y recordatorios tipo calendario"
+name = "minerva"
+version = "2.0.0"
+description = "Minerva: aplicación de escritorio ligera y minimalista para notas enriquecidas y recordatorios"
 authors = ["Jorge"]
 edition = "2021"
 
 [lib]
-name = "notacal_lib"
+name = "minerva_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
