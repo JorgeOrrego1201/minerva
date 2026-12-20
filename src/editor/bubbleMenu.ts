@@ -10,6 +10,11 @@ export class EditorBubbleMenu {
   private editor: Editor;
   private hooks: BubbleMenuHooks;
   private el: HTMLElement;
+  private isPointerDown = false;
+  private showTimer: number | null = null;
+  private onPointerDownBound: (e: PointerEvent) => void;
+  private onPointerUpBound: () => void;
+  private onWindowBlurBound: () => void;
 
   constructor(editor: Editor, hooks: BubbleMenuHooks) {
     this.editor = editor;
@@ -35,6 +40,42 @@ export class EditorBubbleMenu {
     this.el.addEventListener("mousedown", (e) => {
       e.preventDefault();
     });
+
+    this.onPointerDownBound = (e: PointerEvent) => {
+      if (this.el.contains(e.target as Node)) return;
+      this.isPointerDown = true;
+      if (this.showTimer !== null) {
+        window.clearTimeout(this.showTimer);
+        this.showTimer = null;
+      }
+      this.hide();
+    };
+
+    this.onPointerUpBound = () => {
+      if (!this.isPointerDown) return;
+      this.isPointerDown = false;
+      if (this.showTimer !== null) {
+        window.clearTimeout(this.showTimer);
+      }
+      this.showTimer = window.setTimeout(() => {
+        this.showTimer = null;
+        this.update();
+      }, 30);
+    };
+
+    this.onWindowBlurBound = () => {
+      this.isPointerDown = false;
+      if (this.showTimer !== null) {
+        window.clearTimeout(this.showTimer);
+        this.showTimer = null;
+      }
+      this.hide();
+    };
+
+    window.addEventListener("pointerdown", this.onPointerDownBound, true);
+    window.addEventListener("pointerup", this.onPointerUpBound, true);
+    window.addEventListener("pointercancel", this.onPointerUpBound, true);
+    window.addEventListener("blur", this.onWindowBlurBound);
 
     this.el.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -84,11 +125,19 @@ export class EditorBubbleMenu {
   }
 
   public destroy(): void {
+    if (this.showTimer !== null) {
+      window.clearTimeout(this.showTimer);
+      this.showTimer = null;
+    }
+    window.removeEventListener("pointerdown", this.onPointerDownBound, true);
+    window.removeEventListener("pointerup", this.onPointerUpBound, true);
+    window.removeEventListener("pointercancel", this.onPointerUpBound, true);
+    window.removeEventListener("blur", this.onWindowBlurBound);
     this.el.remove();
   }
 
   public update(): void {
-    if (!this.editor.isEditable) {
+    if (!this.editor.isEditable || this.isPointerDown || !this.editor.isFocused) {
       this.hide();
       return;
     }
