@@ -1,0 +1,33 @@
+# Política de Seguridad de Minerva
+
+## Versiones soportadas
+
+| Versión | Estado de soporte |
+| :--- | :--- |
+| `2.1.x` | Soportada activamente |
+| `2.0.x` | Solo correcciones críticas de seguridad |
+| `< 2.0` | Sin soporte |
+
+---
+
+## Modelo de seguridad y privacidad
+
+- **Almacenamiento 100% local:** Minerva guarda notas, historial de versiones, plantillas y recordatorios exclusivamente en una base de datos SQLite local (`%APPDATA%\com.minerva.desktop\minerva.db`).
+- **Sin telemetría ni servidores remotos:** La aplicación no envía contenido de notas ni eventos a servicios externos.
+- **Apertura segura de enlaces:** `open_external_url` restringe el esquema permitido a `http://`, `https://` y `mailto:`.
+- **Importación HTML saneada:** Al importar documentos `.html`, los bloques `<script>` y `<style>` se eliminan antes de incorporarlos al editor.
+
+---
+
+## Cómo reportar una vulnerabilidad
+
+Si encuentras una vulnerabilidad de seguridad (por ejemplo, inyección en exportación/importación, escalado en comandos IPC de Tauri o lectura arbitraria de archivos):
+
+1. **No abras un issue público** con detalles explotables.
+2. Reporta el hallazgo de forma privada utilizando la pestaña **Security → Advisories → Report a vulnerability** del repositorio en GitHub (o contactando directamente al mantenedor del proyecto).
+3. Incluye:
+   - Versión de Minerva y sistema operativo.
+   - Pasos claros para reproducir el problema o prueba de concepto mínima.
+   - Impacto estimado y, si tienes una idea, una posible mitigación.
+
+Responderemos lo antes posible para confirmar el reporte, coordinar un parche y publicar el aviso correspondiente una vez disponible la corrección.
