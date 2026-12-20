@@ -1,5 +1,7 @@
 mod commands;
 mod db;
+mod export;
+mod import_doc;
 mod scheduler;
 mod tray;
 
@@ -64,6 +66,7 @@ pub fn run() {
 
     builder
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -180,6 +183,21 @@ pub fn run() {
             commands::set_autostart_enabled,
             commands::open_external_url,
             commands::send_test_notification,
+            commands::get_export_dir,
+            commands::open_export_folder,
+            commands::open_file_in_os,
+            commands::reveal_in_folder,
+            commands::export_note_to_path,
+            commands::quick_export_note,
+            commands::export_notes_batch,
+            commands::import_document_file,
+            commands::list_note_snapshots,
+            commands::create_note_snapshot,
+            commands::restore_note_snapshot,
+            commands::delete_note_snapshot,
+            commands::list_templates,
+            commands::create_template,
+            commands::delete_template,
         ])
         .run(tauri::generate_context!())
         .expect("Error ejecutando la aplicación Minerva");

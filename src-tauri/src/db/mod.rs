@@ -8,8 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use self::models::{
-    AppSettings, BackupSnapshot, CreateEventInput, CreateNoteInput, DataInfo, Folder, Note,
-    ReminderEvent, UpdateEventInput, UpdateNoteInput, WindowGeometry,
+    AppSettings, BackupSnapshot, CreateEventInput, CreateNoteInput, CreateTemplateInput, DataInfo,
+    Folder, Note, NoteSnapshot, NoteTemplate, ReminderEvent, UpdateEventInput, UpdateNoteInput,
+    WindowGeometry,
 };
 
 pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
@@ -151,9 +152,34 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS note_snapshots (
+                id TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content_html TEXT NOT NULL,
+                content_plain TEXT NOT NULL,
+                word_count INTEGER NOT NULL DEFAULT 0,
+                reason TEXT NOT NULL DEFAULT 'auto',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (note_id) REFERENCES notes(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_note_snapshots_note_id ON note_snapshots(note_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS note_templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'Personalizada',
+                content_html TEXT NOT NULL,
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("Error inicializando esquema SQLite: {e}"))?;
+
+        self.seed_builtin_templates_locked(&conn)?;
 
         // Idempotent migration for v1.0 databases missing `notes.deleted_at`
         let has_deleted_at: bool = {
@@ -179,6 +205,68 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        Ok(())
+    }
+
+    fn seed_builtin_templates_locked(&self, conn: &Connection) -> Result<(), String> {
+        let builtin_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM note_templates WHERE is_builtin = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if builtin_count > 0 {
+            return Ok(());
+        }
+
+        let now = now_local_str();
+        let builtins: [(&str, &str, &str, &str, &str); 5] = [
+            (
+                "tpl-blank",
+                "En blanco",
+                "Comienza con una página limpia lista para escribir.",
+                "General",
+                "<p></p>",
+            ),
+            (
+                "tpl-meeting",
+                "Minuta de reunión",
+                "Estructura con participantes, agenda, acuerdos y tareas.",
+                "Trabajo",
+                "<h1>Minuta de reunión</h1><p><strong>Fecha:</strong> &nbsp;·&nbsp; <strong>Participantes:</strong> </p><h2>Agenda</h2><ul><li><p>Tema 1</p></li><li><p>Tema 2</p></li></ul><h2>Acuerdos y decisiones</h2><blockquote><p>Resumen de decisiones clave tomadas en la sesión.</p></blockquote><h2>Acciones siguientes</h2><ul data-type=\"taskList\"><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>Definir responsable y fecha límite</p></div></li><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>Enviar minuta a los asistentes</p></div></li></ul>",
+            ),
+            (
+                "tpl-weekly-tasks",
+                "Lista de tareas semanal",
+                "Organiza prioridades y pendientes de lunes a viernes.",
+                "Productividad",
+                "<h1>Plan semanal</h1><h2>Prioridades clave</h2><ul data-type=\"taskList\"><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>Objetivo principal #1</p></div></li><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>Objetivo principal #2</p></div></li></ul><h2>Seguimiento diario</h2><table><tbody><tr><th><p>Día</p></th><th><p>Enfoque principal</p></th><th><p>Estado</p></th></tr><tr><td><p>Lunes</p></td><td><p></p></td><td><p>Pendiente</p></td></tr><tr><td><p>Martes</p></td><td><p></p></td><td><p>Pendiente</p></td></tr><tr><td><p>Miércoles</p></td><td><p></p></td><td><p>Pendiente</p></td></tr><tr><td><p>Jueves</p></td><td><p></p></td><td><p>Pendiente</p></td></tr><tr><td><p>Viernes</p></td><td><p></p></td><td><p>Pendiente</p></td></tr></tbody></table>",
+            ),
+            (
+                "tpl-cornell",
+                "Apuntes de estudio (Cornell)",
+                "Método Cornell con columna de preguntas clave, apuntes y resumen.",
+                "Estudio",
+                "<h1>Tema de estudio</h1><p><strong>Materia:</strong> &nbsp;·&nbsp; <strong>Fuente:</strong> </p><table><tbody><tr><th><p>Preguntas / Palabras clave</p></th><th><p>Notas y desarrollo</p></th></tr><tr><td><p>Concepto principal</p></td><td><p>Definición, ejemplos y detalles relevantes.</p></td></tr><tr><td><p>¿Por qué importa?</p></td><td><p>Conexiones con otros temas o casos prácticos.</p></td></tr><tr><td><p>Dudas por resolver</p></td><td><p></p></td></tr></tbody></table><h2>Resumen</h2><p>Sintetiza en 3 a 5 líneas las ideas más importantes para repasar rápidamente.</p>",
+            ),
+            (
+                "tpl-tech-doc",
+                "Documento técnico",
+                "Especificación ligera con contexto, arquitectura, código y verificación.",
+                "Ingeniería",
+                "<h1>Especificación técnica</h1><h2>1. Contexto y objetivo</h2><p>Describe el problema que se busca resolver y el resultado esperado.</p><h2>2. Propuesta de diseño</h2><ul><li><p><strong>Componentes afectados:</strong> </p></li><li><p><strong>Restricciones:</strong> </p></li></ul><h2>3. Ejemplo de implementación</h2><pre><code class=\"language-typescript\">// Fragmento de ejemplo\nexport function ejemplo(): string {\n  return \"Minerva\";\n}</code></pre><h2>4. Plan de pruebas</h2><ul data-type=\"taskList\"><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>Pruebas unitarias</p></div></li><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>Validación manual</p></div></li></ul>",
+            ),
+        ];
+
+        for (id, name, desc, cat, html) in builtins {
+            conn.execute(
+                "INSERT OR IGNORE INTO note_templates (id, name, description, category, content_html, is_builtin, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+                params![id, name, desc, cat, html, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -877,13 +965,41 @@ impl Database {
                 "theme" => settings.theme = pair.1,
                 "minimize_to_tray" => settings.minimize_to_tray = pair.1 == "true",
                 "sound_enabled" => settings.sound_enabled = pair.1 == "true",
+                "export_dir" => {
+                    let trimmed = pair.1.trim();
+                    settings.export_dir = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    };
+                }
+                "spellcheck_enabled" => settings.spellcheck_enabled = pair.1 != "false",
+                "editor_zoom" => {
+                    if let Ok(z) = pair.1.parse::<u32>() {
+                        settings.editor_zoom = z.clamp(75, 200);
+                    }
+                }
+                "editor_width_mode" => {
+                    if pair.1 == "full" || pair.1 == "standard" {
+                        settings.editor_width_mode = pair.1;
+                    }
+                }
                 _ => {}
             }
         }
         Ok(settings)
     }
 
-    pub fn update_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
+    pub fn update_settings(&self, mut settings: AppSettings) -> Result<AppSettings, String> {
+        settings.editor_zoom = settings.editor_zoom.clamp(75, 200);
+        if settings.editor_width_mode != "full" && settings.editor_width_mode != "standard" {
+            settings.editor_width_mode = "standard".to_string();
+        }
+        settings.export_dir = settings
+            .export_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let pairs = [
             ("theme", settings.theme.clone()),
@@ -903,6 +1019,17 @@ impl Database {
                     "false".into()
                 },
             ),
+            ("export_dir", settings.export_dir.clone().unwrap_or_default()),
+            (
+                "spellcheck_enabled",
+                if settings.spellcheck_enabled {
+                    "true".into()
+                } else {
+                    "false".into()
+                },
+            ),
+            ("editor_zoom", settings.editor_zoom.to_string()),
+            ("editor_width_mode", settings.editor_width_mode.clone()),
         ];
         for (k, v) in pairs {
             conn.execute(
@@ -913,6 +1040,252 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
         Ok(settings)
+    }
+
+    // ==================== NOTE SNAPSHOTS (VERSION HISTORY) ====================
+
+    pub fn list_note_snapshots(&self, note_id: &str) -> Result<Vec<NoteSnapshot>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, note_id, title, content_html, content_plain, word_count, reason, created_at
+                 FROM note_snapshots
+                 WHERE note_id = ?1
+                 ORDER BY created_at DESC, rowid DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![note_id], map_snapshot)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    pub fn create_note_snapshot(
+        &self,
+        note_id: &str,
+        reason: Option<String>,
+    ) -> Result<NoteSnapshot, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let note = conn
+            .query_row(
+                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
+                 FROM notes WHERE id = ?1",
+                params![note_id],
+                map_note,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "La nota no existe".to_string())?;
+
+        let reason_str = reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto")
+            .to_string();
+
+        // Avoid duplicate consecutive auto snapshots with identical title & HTML
+        if reason_str == "auto" {
+            let latest: Option<NoteSnapshot> = conn
+                .query_row(
+                    "SELECT id, note_id, title, content_html, content_plain, word_count, reason, created_at
+                     FROM note_snapshots WHERE note_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    params![note_id],
+                    map_snapshot,
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(prev) = latest {
+                if prev.title == note.title && prev.content_html == note.content_html {
+                    return Ok(prev);
+                }
+            }
+        }
+
+        let word_count = note.content_plain.split_whitespace().count() as i64;
+        let snap = NoteSnapshot {
+            id: Uuid::new_v4().to_string(),
+            note_id: note.id,
+            title: note.title,
+            content_html: note.content_html,
+            content_plain: note.content_plain,
+            word_count,
+            reason: reason_str,
+            created_at: now_local_str(),
+        };
+
+        conn.execute(
+            "INSERT INTO note_snapshots (id, note_id, title, content_html, content_plain, word_count, reason, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                snap.id,
+                snap.note_id,
+                snap.title,
+                snap.content_html,
+                snap.content_plain,
+                snap.word_count,
+                snap.reason,
+                snap.created_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Keep at most 40 snapshots per note
+        conn.execute(
+            "DELETE FROM note_snapshots
+             WHERE note_id = ?1 AND id NOT IN (
+                SELECT id FROM note_snapshots WHERE note_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 40
+             )",
+            params![snap.note_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(snap)
+    }
+
+    pub fn restore_note_snapshot(&self, snapshot_id: &str) -> Result<Note, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let snap = conn
+            .query_row(
+                "SELECT id, note_id, title, content_html, content_plain, word_count, reason, created_at
+                 FROM note_snapshots WHERE id = ?1",
+                params![snapshot_id],
+                map_snapshot,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Versión no encontrada".to_string())?;
+
+        // Save current note state as a pre-restore safety snapshot
+        if let Some(current) = conn
+            .query_row(
+                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
+                 FROM notes WHERE id = ?1",
+                params![snap.note_id],
+                map_note,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        {
+            if current.title != snap.title || current.content_html != snap.content_html {
+                let wc = current.content_plain.split_whitespace().count() as i64;
+                let _ = conn.execute(
+                    "INSERT INTO note_snapshots (id, note_id, title, content_html, content_plain, word_count, reason, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pre-restore', ?7)",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        current.id,
+                        current.title,
+                        current.content_html,
+                        current.content_plain,
+                        wc,
+                        now_local_str()
+                    ],
+                );
+            }
+        }
+
+        let now = now_local_str();
+        conn.execute(
+            "UPDATE notes SET title = ?1, content_html = ?2, content_plain = ?3, updated_at = ?4 WHERE id = ?5",
+            params![snap.title, snap.content_html, snap.content_plain, now, snap.note_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![snap.note_id])
+            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO notes_fts (note_id, title, content_plain) VALUES (?1, ?2, ?3)",
+            params![snap.note_id, snap.title, snap.content_plain],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.query_row(
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
+             FROM notes WHERE id = ?1",
+            params![snap.note_id],
+            map_note,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_note_snapshot(&self, snapshot_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM note_snapshots WHERE id = ?1", params![snapshot_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // ==================== NOTE TEMPLATES ====================
+
+    pub fn list_templates(&self) -> Result<Vec<NoteTemplate>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, description, category, content_html, is_builtin, created_at
+                 FROM note_templates
+                 ORDER BY is_builtin DESC, created_at ASC, name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], map_template)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    pub fn create_template(&self, input: CreateTemplateInput) -> Result<NoteTemplate, String> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err("El nombre de la plantilla no puede estar vacío".into());
+        }
+        let tpl = NoteTemplate {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            description: input.description.unwrap_or_default().trim().to_string(),
+            category: input
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Personalizada")
+                .to_string(),
+            content_html: input.content_html,
+            is_builtin: false,
+            created_at: now_local_str(),
+        };
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO note_templates (id, name, description, category, content_html, is_builtin, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            params![
+                tpl.id,
+                tpl.name,
+                tpl.description,
+                tpl.category,
+                tpl.content_html,
+                tpl.created_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(tpl)
+    }
+
+    pub fn delete_template(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let affected = conn
+            .execute(
+                "DELETE FROM note_templates WHERE id = ?1 AND is_builtin = 0",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+        if affected == 0 {
+            return Err("No se puede eliminar una plantilla integrada".into());
+        }
+        Ok(())
     }
 
     pub fn get_window_geometry(&self) -> Result<Option<WindowGeometry>, String> {
@@ -1135,6 +1508,31 @@ fn map_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
     })
 }
 
+fn map_snapshot(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSnapshot> {
+    Ok(NoteSnapshot {
+        id: row.get(0)?,
+        note_id: row.get(1)?,
+        title: row.get(2)?,
+        content_html: row.get(3)?,
+        content_plain: row.get(4)?,
+        word_count: row.get(5)?,
+        reason: row.get(6)?,
+        created_at: row.get(7)?,
+    })
+}
+
+fn map_template(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteTemplate> {
+    Ok(NoteTemplate {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        description: row.get(2)?,
+        category: row.get(3)?,
+        content_html: row.get(4)?,
+        is_builtin: row.get::<_, i64>(5)? != 0,
+        created_at: row.get(6)?,
+    })
+}
+
 fn map_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReminderEvent> {
     Ok(ReminderEvent {
         id: row.get(0)?,
@@ -1275,5 +1673,74 @@ mod tests {
 
         let snap = db.export_backup_json().unwrap();
         assert!(!snap.app_version.is_empty());
+    }
+
+    #[test]
+    fn test_snapshots_templates_and_extended_settings() {
+        let db = Database::open_in_memory().unwrap();
+
+        // Built-in templates seeded automatically
+        let tpls = db.list_templates().unwrap();
+        assert!(tpls.len() >= 5);
+        assert!(tpls.iter().any(|t| t.is_builtin && t.name.contains("Minuta")));
+
+        // Custom template lifecycle
+        let custom = db
+            .create_template(CreateTemplateInput {
+                name: "Bitácora diaria".into(),
+                description: Some("Plantilla personal".into()),
+                category: Some("Personal".into()),
+                content_html: "<h1>Bitácora</h1><p>Hoy...</p>".into(),
+            })
+            .unwrap();
+        assert!(!custom.is_builtin);
+        db.delete_template(&custom.id).unwrap();
+        assert!(db.delete_template("tpl-blank").is_err());
+
+        // Snapshots create, deduplicate, and restore
+        let note = db
+            .create_note(CreateNoteInput {
+                folder_id: None,
+                title: Some("Borrador v1".into()),
+                content_html: Some("<p>Versión inicial</p>".into()),
+                content_plain: Some("Versión inicial".into()),
+            })
+            .unwrap();
+        let s1 = db.create_note_snapshot(&note.id, Some("auto".into())).unwrap();
+        let s1_dup = db.create_note_snapshot(&note.id, Some("auto".into())).unwrap();
+        assert_eq!(s1.id, s1_dup.id);
+
+        db.update_note(UpdateNoteInput {
+            id: note.id.clone(),
+            folder_id: None,
+            title: "Borrador v2".into(),
+            content_html: "<p>Versión modificada</p>".into(),
+            content_plain: "Versión modificada".into(),
+            is_pinned: false,
+        })
+        .unwrap();
+
+        let restored = db.restore_note_snapshot(&s1.id).unwrap();
+        assert_eq!(restored.title, "Borrador v1");
+        assert_eq!(restored.content_plain, "Versión inicial");
+        assert!(db.list_note_snapshots(&note.id).unwrap().len() >= 2);
+
+        // Extended settings round-trip
+        let updated = db
+            .update_settings(AppSettings {
+                theme: "dark".into(),
+                minimize_to_tray: false,
+                sound_enabled: true,
+                export_dir: Some("C:\\Docs\\Minerva".into()),
+                spellcheck_enabled: false,
+                editor_zoom: 125,
+                editor_width_mode: "full".into(),
+            })
+            .unwrap();
+        let loaded = db.get_settings().unwrap();
+        assert_eq!(loaded.export_dir, updated.export_dir);
+        assert!(!loaded.spellcheck_enabled);
+        assert_eq!(loaded.editor_zoom, 125);
+        assert_eq!(loaded.editor_width_mode, "full");
     }
 }

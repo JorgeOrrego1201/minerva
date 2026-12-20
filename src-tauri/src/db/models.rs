@@ -102,12 +102,32 @@ pub struct UpdateEventInput {
     pub linked_note_id: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_zoom() -> u32 {
+    100
+}
+
+fn default_width_mode() -> String {
+    "standard".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub theme: String,
     pub minimize_to_tray: bool,
     pub sound_enabled: bool,
+    #[serde(default)]
+    pub export_dir: Option<String>,
+    #[serde(default = "default_true")]
+    pub spellcheck_enabled: bool,
+    #[serde(default = "default_zoom")]
+    pub editor_zoom: u32,
+    #[serde(default = "default_width_mode")]
+    pub editor_width_mode: String,
 }
 
 impl Default for AppSettings {
@@ -116,8 +136,63 @@ impl Default for AppSettings {
             theme: "light".to_string(),
             minimize_to_tray: true,
             sound_enabled: true,
+            export_dir: None,
+            spellcheck_enabled: true,
+            editor_zoom: 100,
+            editor_width_mode: "standard".to_string(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSnapshot {
+    pub id: String,
+    pub note_id: String,
+    pub title: String,
+    pub content_html: String,
+    pub content_plain: String,
+    pub word_count: i64,
+    pub reason: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteTemplate {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub content_html: String,
+    pub is_builtin: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTemplateInput {
+    pub name: String,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    pub content_html: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportResult {
+    pub path: String,
+    pub format: String,
+    pub bytes_written: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedDocument {
+    pub title: String,
+    pub content_html: String,
+    pub content_plain: String,
+    pub source_format: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
