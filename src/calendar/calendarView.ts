@@ -67,7 +67,8 @@ export class CalendarView {
     root: HTMLElement,
     getNotes: () => Note[],
     onOpenNote: (noteId: string) => void,
-    onTodayCountChanged?: (count: number) => void
+    onTodayCountChanged?: (count: number) => void,
+    onCreateMeetingNote?: (ev: ReminderEvent) => Promise<Note>
   ) {
     this.root = root;
     this.getNotes = getNotes;
@@ -75,7 +76,8 @@ export class CalendarView {
     this.onTodayCountChanged = onTodayCountChanged;
     this.modal = new EventModal(
       () => this.refresh(),
-      (noteId) => this.onOpenNote(noteId)
+      (noteId) => this.onOpenNote(noteId),
+      onCreateMeetingNote
     );
     this.renderShell();
     this.bindEvents();
@@ -102,7 +104,14 @@ export class CalendarView {
 
   public openCreateModal(defaults: EventModalDefaults = {}): void {
     this.modal.open(
-      { date: defaults.date ?? this.focusDate, startHour: defaults.startHour, event: defaults.event },
+      {
+        date: defaults.date ?? this.focusDate,
+        startHour: defaults.startHour,
+        event: defaults.event,
+        prefillTitle: defaults.prefillTitle,
+        prefillDescription: defaults.prefillDescription,
+        linkedNoteId: defaults.linkedNoteId,
+      },
       this.getNotes()
     );
   }

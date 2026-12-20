@@ -17,6 +17,10 @@ class MinervaApp {
     theme: "light",
     minimizeToTray: true,
     soundEnabled: true,
+    exportDir: null,
+    spellcheckEnabled: true,
+    editorZoom: 100,
+    editorWidthMode: "standard",
   };
 
   private notesView!: NotesView;
@@ -37,7 +41,22 @@ class MinervaApp {
     this.settings = await api.getSettings();
     this.applyTheme(this.settings.theme);
 
-    this.notesView = new NotesView(this.notesRoot);
+    this.notesView = new NotesView(this.notesRoot, {
+      onScheduleTask: (taskText, noteId, noteTitle) => {
+        this.calendarView.openCreateModal({
+          date: new Date(),
+          prefillTitle: taskText,
+          prefillDescription: `Origen: nota "${noteTitle}"`,
+          linkedNoteId: noteId,
+        });
+      },
+      onEditorPrefsChanged: (patch) => {
+        this.settings = { ...this.settings, ...patch };
+        void api.updateSettings(this.settings);
+      },
+    });
+    this.notesView.applyEditorSettings(this.settings);
+
     this.calendarView = new CalendarView(
       this.calendarRoot,
       () => this.notesView.getAllNotes(),
@@ -48,6 +67,9 @@ class MinervaApp {
       (todayCount) => {
         this.agendaBadgeEl.textContent = todayCount > 99 ? "99+" : String(todayCount);
         this.agendaBadgeEl.classList.toggle("hidden", todayCount <= 0);
+      },
+      async (ev) => {
+        return this.notesView.createNoteFromMeetingEvent(ev);
       }
     );
 
@@ -81,6 +103,30 @@ class MinervaApp {
       },
       onOpenSettings: () => {
         void this.openSettingsModal();
+      },
+      onOpenTemplates: () => {
+        this.switchTab("notes");
+        void this.notesView.openTemplatesGallery();
+      },
+      onImportDocument: () => {
+        this.switchTab("notes");
+        void this.notesView.openImportDocumentDialog();
+      },
+      onToggleOutline: () => {
+        this.switchTab("notes");
+        this.notesView.toggleOutline();
+      },
+      onOpenHistory: () => {
+        this.switchTab("notes");
+        void this.notesView.openVersionHistory();
+      },
+      onQuickExportDocx: () => {
+        this.switchTab("notes");
+        void this.notesView.quickExportActiveNote("docx");
+      },
+      onQuickExportPdf: () => {
+        this.switchTab("notes");
+        void this.notesView.quickExportActiveNote("pdf");
       },
     });
 
@@ -326,13 +372,16 @@ class MinervaApp {
   }
 
   private async openSettingsModal(): Promise<void> {
-    const [dataInfo, autostartEnabled] = await Promise.all([
+    const [dataInfo, autostartEnabled, resolvedExportDir] = await Promise.all([
       api.getDataInfo(),
       api.getAutostartEnabled().catch(() => false),
+      api.getExportDir().catch(() => "Documentos\\Minerva"),
     ]);
 
+    let pendingExportDir: string | null = this.settings.exportDir;
+
     this.settingsOverlay.innerHTML = `
-      <div class="modal-card">
+      <div class="modal-card modal-card-md">
         <div class="modal-header">
           <h3>Preferencias de Minerva</h3>
           <button class="icon-btn-xs" id="set-close">${icons.close(15)}</button>
@@ -348,6 +397,14 @@ class MinervaApp {
               <option value="dark" ${this.settings.theme === "dark" ? "selected" : ""}>Oscuro</option>
             </select>
           </div>
+
+          <label class="setting-row clickable">
+            <div>
+              <div class="setting-title">Corrector ortográfico en español</div>
+              <div class="setting-desc">Subraya errores ortográficos usando el corrector nativo del sistema</div>
+            </div>
+            <input type="checkbox" id="set-spellcheck" ${this.settings.spellcheckEnabled ? "checked" : ""} />
+          </label>
 
           <label class="setting-row clickable">
             <div>
@@ -382,6 +439,20 @@ class MinervaApp {
           </div>
 
           <div class="backup-box">
+            <div class="setting-title">Carpeta de exportaciones</div>
+            <div class="backup-meta">
+              <span>Destino predeterminado para exportaciones rápidas y Guardar como</span>
+              <code class="db-path-code" id="set-export-dir-code" title="${escapeHtml(pendingExportDir || resolvedExportDir)}">${escapeHtml(pendingExportDir || resolvedExportDir)}</code>
+            </div>
+            <div class="backup-actions">
+              <button class="btn btn-sm btn-ghost" id="btn-pick-export-dir">Cambiar carpeta</button>
+              <button class="btn btn-sm btn-ghost" id="btn-reset-export-dir">Predeterminada</button>
+              <button class="btn btn-sm btn-ghost" id="btn-open-export-dir">Abrir carpeta de exportaciones</button>
+              <button class="btn btn-sm btn-ghost" id="btn-settings-batch-export">Exportar en lote</button>
+            </div>
+          </div>
+
+          <div class="backup-box">
             <div class="setting-title">Datos locales y copias de seguridad</div>
             <div class="backup-meta">
               <span>${dataInfo.notesCount} notas activas · ${dataInfo.trashedNotesCount} en papelera · ${dataInfo.eventsCount} recordatorios · ${formatBytes(dataInfo.dbSizeBytes)}</span>
@@ -404,8 +475,42 @@ class MinervaApp {
 
     this.settingsOverlay.classList.remove("hidden");
 
+    const exportDirCode = this.settingsOverlay.querySelector<HTMLElement>("#set-export-dir-code")!;
+
     this.settingsOverlay.querySelector("#set-close")!.addEventListener("click", () => {
       this.settingsOverlay.classList.add("hidden");
+    });
+
+    this.settingsOverlay.querySelector("#btn-pick-export-dir")!.addEventListener("click", async () => {
+      try {
+        const picked = await api.pickExportDirectory(pendingExportDir || resolvedExportDir);
+        if (picked) {
+          pendingExportDir = picked;
+          exportDirCode.textContent = picked;
+          exportDirCode.title = picked;
+        }
+      } catch (err) {
+        showStatusToast(`No se pudo seleccionar la carpeta: ${err}`, "error");
+      }
+    });
+
+    this.settingsOverlay.querySelector("#btn-reset-export-dir")!.addEventListener("click", () => {
+      pendingExportDir = null;
+      exportDirCode.textContent = "Documentos\\Minerva (predeterminada)";
+      exportDirCode.title = "Documentos\\Minerva";
+    });
+
+    this.settingsOverlay.querySelector("#btn-open-export-dir")!.addEventListener("click", async () => {
+      try {
+        await api.openExportFolder();
+      } catch (err) {
+        showStatusToast(`No se pudo abrir la carpeta de exportaciones: ${err}`, "error");
+      }
+    });
+
+    this.settingsOverlay.querySelector("#btn-settings-batch-export")!.addEventListener("click", () => {
+      this.settingsOverlay.classList.add("hidden");
+      void this.notesView.openBatchExport();
     });
 
     this.settingsOverlay.querySelector("#set-test-notif")!.addEventListener("click", async () => {
@@ -457,6 +562,8 @@ class MinervaApp {
     this.settingsOverlay.querySelector("#set-save")!.addEventListener("click", async () => {
       const theme = this.settingsOverlay.querySelector<HTMLSelectElement>("#set-theme")!
         .value as "light" | "dark";
+      const spellcheckEnabled =
+        this.settingsOverlay.querySelector<HTMLInputElement>("#set-spellcheck")!.checked;
       const autostartWanted =
         this.settingsOverlay.querySelector<HTMLInputElement>("#set-autostart")!.checked;
       const minimizeToTray =
@@ -464,8 +571,16 @@ class MinervaApp {
       const soundEnabled =
         this.settingsOverlay.querySelector<HTMLInputElement>("#set-sound")!.checked;
 
-      this.settings = await api.updateSettings({ theme, minimizeToTray, soundEnabled });
+      this.settings = await api.updateSettings({
+        ...this.settings,
+        theme,
+        minimizeToTray,
+        soundEnabled,
+        exportDir: pendingExportDir,
+        spellcheckEnabled,
+      });
       this.applyTheme(theme);
+      this.notesView.applyEditorSettings(this.settings);
 
       if (autostartWanted !== autostartEnabled) {
         try {

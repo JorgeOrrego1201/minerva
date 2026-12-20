@@ -12,19 +12,28 @@ export interface EventModalDefaults {
   date?: Date;
   startHour?: number;
   event?: ReminderEvent;
+  prefillTitle?: string;
+  prefillDescription?: string;
+  linkedNoteId?: string | null;
 }
 
 export class EventModal {
   private overlay: HTMLElement;
   private onSaved: () => Promise<void>;
   private onOpenNote: (noteId: string) => void;
+  private onCreateMeetingNote?: (ev: ReminderEvent) => Promise<Note>;
   private editingEvent: ReminderEvent | null = null;
   private selectedColor = CATEGORY_PRESETS[0].color;
   private selectedCategory = CATEGORY_PRESETS[0].name;
 
-  constructor(onSaved: () => Promise<void>, onOpenNote: (noteId: string) => void) {
+  constructor(
+    onSaved: () => Promise<void>,
+    onOpenNote: (noteId: string) => void,
+    onCreateMeetingNote?: (ev: ReminderEvent) => Promise<Note>
+  ) {
     this.onSaved = onSaved;
     this.onOpenNote = onOpenNote;
+    this.onCreateMeetingNote = onCreateMeetingNote;
     this.overlay = document.createElement("div");
     this.overlay.className = "modal-overlay hidden";
     document.body.appendChild(this.overlay);
@@ -64,7 +73,9 @@ export class EventModal {
     const allDay = ev ? ev.allDay : false;
     const recurrence = ev ? ev.recurrenceRule : "NONE";
     const remindBefore = ev ? ev.remindBeforeMinutes : 15;
-    const linkedNoteId = ev?.linkedNoteId ?? "";
+    const linkedNoteId = ev?.linkedNoteId ?? defaults.linkedNoteId ?? "";
+    const initialTitle = ev?.title ?? defaults.prefillTitle ?? "";
+    const initialDesc = ev?.description ?? defaults.prefillDescription ?? "";
 
     this.overlay.innerHTML = `
       <div class="modal-card" role="dialog" aria-modal="true">
@@ -74,7 +85,7 @@ export class EventModal {
         </div>
         <form id="ev-form" class="modal-body">
           <div class="form-field">
-            <input id="ev-title" class="input-title" type="text" required placeholder="Añade un título..." value="${escapeHtml(ev?.title ?? "")}" />
+            <input id="ev-title" class="input-title" type="text" required placeholder="Añade un título..." value="${escapeHtml(initialTitle)}" />
           </div>
 
           <div class="form-row-3">
@@ -152,14 +163,16 @@ export class EventModal {
               ${
                 linkedNoteId
                   ? `<button type="button" class="btn btn-sm" id="ev-open-linked-note">Abrir nota</button>`
-                  : ""
+                  : this.onCreateMeetingNote
+                    ? `<button type="button" class="btn btn-sm btn-ghost" id="ev-create-meeting-note" title="Generar nota de reunión prellenada y vincularla">Crear nota de reunión</button>`
+                    : ""
               }
             </div>
           </div>
 
           <div class="form-field">
             <label for="ev-desc">Descripción</label>
-            <textarea id="ev-desc" rows="3" placeholder="Detalles adicionales, enlaces, agenda...">${escapeHtml(ev?.description ?? "")}</textarea>
+            <textarea id="ev-desc" rows="3" placeholder="Detalles adicionales, enlaces, agenda...">${escapeHtml(initialDesc)}</textarea>
           </div>
 
           <div class="modal-footer">
@@ -212,6 +225,78 @@ export class EventModal {
       if (nid) {
         this.close();
         this.onOpenNote(nid);
+      }
+    });
+
+    this.overlay.querySelector("#ev-create-meeting-note")?.addEventListener("click", async () => {
+      if (!this.onCreateMeetingNote) return;
+      const title = titleInput.value.trim() || "Reunión";
+      const dateVal = this.overlay.querySelector<HTMLInputElement>("#ev-date")!.value;
+      const isAllDay = allDayCheck.checked;
+      const sTime = isAllDay ? "00:00" : startTimeEl.value || "09:00";
+      let eTime = isAllDay ? "23:59" : endTimeEl.value || "10:00";
+      if (!isAllDay && eTime <= sTime) {
+        const [h, m] = sTime.split(":").map(Number);
+        eTime = `${pad2(Math.min(23, h + 1))}:${pad2(m)}`;
+      }
+      const startAt = `${dateVal}T${sTime}:00`;
+      const endAt = `${dateVal}T${eTime}:00`;
+      const description = this.overlay.querySelector<HTMLTextAreaElement>("#ev-desc")!.value.trim();
+      const recurrenceRule = this.overlay.querySelector<HTMLSelectElement>("#ev-recurrence")!
+        .value as RecurrenceRule;
+      const remindBeforeMinutes = Number(
+        this.overlay.querySelector<HTMLSelectElement>("#ev-remind")!.value
+      );
+
+      try {
+        // Ensure event exists first or build draft
+        const draftEv: ReminderEvent = this.editingEvent
+          ? {
+              ...this.editingEvent,
+              title,
+              description,
+              startAt,
+              endAt,
+              allDay: isAllDay,
+              color: this.selectedColor,
+              category: this.selectedCategory,
+              recurrenceRule,
+              remindBeforeMinutes,
+            }
+          : await api.createEvent({
+              title,
+              description,
+              startAt,
+              endAt,
+              allDay: isAllDay,
+              color: this.selectedColor,
+              category: this.selectedCategory,
+              recurrenceRule,
+              remindBeforeMinutes,
+              linkedNoteId: null,
+            });
+
+        const createdNote = await this.onCreateMeetingNote(draftEv);
+        await api.updateEvent({
+          id: draftEv.id,
+          title: draftEv.title,
+          description: draftEv.description,
+          startAt: draftEv.startAt,
+          endAt: draftEv.endAt,
+          allDay: draftEv.allDay,
+          color: draftEv.color,
+          category: draftEv.category,
+          recurrenceRule: draftEv.recurrenceRule,
+          remindBeforeMinutes: draftEv.remindBeforeMinutes,
+          status: draftEv.status,
+          linkedNoteId: createdNote.id,
+        });
+        this.close();
+        await this.onSaved();
+        this.onOpenNote(createdNote.id);
+        showStatusToast("Nota de reunión creada y vinculada al evento", "success");
+      } catch (err) {
+        showStatusToast(`No se pudo crear la nota de reunión: ${err}`, "error");
       }
     });
 

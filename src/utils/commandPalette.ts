@@ -25,6 +25,12 @@ export interface CommandPaletteSources {
   onToggleFocusMode: () => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
+  onOpenTemplates?: () => void;
+  onImportDocument?: () => void;
+  onToggleOutline?: () => void;
+  onOpenHistory?: () => void;
+  onQuickExportDocx?: () => void;
+  onQuickExportPdf?: () => void;
 }
 
 export class CommandPalette {
@@ -190,10 +196,64 @@ export class CommandPalette {
         id: "act-settings",
         group: "Acciones",
         icon: "⚙",
-        title: "Preferencias, autoinicio y respaldos",
+        title: "Preferencias, exportaciones y respaldos",
         subtitle: "Abrir configuración de Minerva",
-        keywords: "preferencias ajustes configuracion backup respaldo autostart windows",
+        keywords: "preferencias ajustes configuracion backup respaldo autostart windows exportar",
         run: () => this.sources.onOpenSettings(),
+      },
+      {
+        id: "act-templates",
+        group: "Acciones",
+        icon: "📋",
+        title: "Crear nota desde plantilla",
+        subtitle: "Minuta, Cornell, Tareas semanales, Técnico o propias",
+        keywords: "plantillas templates minuta cornell tecnica",
+        run: () => this.sources.onOpenTemplates?.(),
+      },
+      {
+        id: "act-import",
+        group: "Acciones",
+        icon: "📥",
+        title: "Importar documento (.md, .txt, .html, .docx)",
+        subtitle: "Convertir un archivo externo en una nota de Minerva",
+        keywords: "importar abrir docx markdown html txt",
+        run: () => this.sources.onImportDocument?.(),
+      },
+      {
+        id: "act-outline",
+        group: "Acciones",
+        icon: "📑",
+        title: "Mostrar / ocultar esquema del documento",
+        subtitle: "Índice navegable de encabezados de la nota actual",
+        keywords: "esquema outline indice titulos navegacion",
+        run: () => this.sources.onToggleOutline?.(),
+      },
+      {
+        id: "act-history",
+        group: "Acciones",
+        icon: "🕘",
+        title: "Historial de versiones de la nota",
+        subtitle: "Previsualizar y restaurar instantáneas anteriores",
+        keywords: "historial versiones snapshots restaurar copias",
+        run: () => this.sources.onOpenHistory?.(),
+      },
+      {
+        id: "act-export-docx",
+        group: "Acciones",
+        icon: "📤",
+        title: "Exportación rápida a Word (.docx)",
+        subtitle: "Guardar nota actual en Documentos\\Minerva",
+        keywords: "exportar word docx rapido documentos",
+        run: () => this.sources.onQuickExportDocx?.(),
+      },
+      {
+        id: "act-export-pdf",
+        group: "Acciones",
+        icon: "📄",
+        title: "Exportación rápida a PDF (.pdf)",
+        subtitle: "Guardar PDF directo en Documentos\\Minerva",
+        keywords: "exportar pdf rapido documentos",
+        run: () => this.sources.onQuickExportPdf?.(),
       },
     ];
 
