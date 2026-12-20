@@ -1,5 +1,6 @@
-import { CATEGORY_PRESETS } from "../types";
-import { escapeHtml } from "./date";
+import { api } from "../api";
+import { CATEGORY_PRESETS, type ExportFormat, type ExportResult, type Folder } from "../types";
+import { escapeHtml, formatBytes } from "./date";
 
 export interface ConfirmDialogOptions {
   title: string;
@@ -216,4 +217,190 @@ export function showStatusToast(message: string, variant: "info" | "success" | "
     toast.classList.add("fade-out");
     window.setTimeout(() => toast.remove(), 220);
   }, 3200);
+}
+
+export function showExportSuccessToast(result: ExportResult, labelPrefix = "Exportado"): void {
+  let host = document.querySelector<HTMLElement>("#status-toast-host");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "status-toast-host";
+    host.className = "status-toast-host";
+    document.body.appendChild(host);
+  }
+  const filename = result.path.split(/[\\/]/).pop() || result.path;
+  const sizeStr = result.bytesWritten > 0 ? ` (${formatBytes(result.bytesWritten)})` : "";
+  const toast = document.createElement("div");
+  toast.className = "status-toast status-toast-success status-toast-action";
+  toast.innerHTML = `
+    <div class="toast-action-text">${escapeHtml(labelPrefix)}: <strong>${escapeHtml(filename)}</strong>${escapeHtml(sizeStr)}</div>
+    <div class="toast-action-btns">
+      <button type="button" class="toast-mini-btn" data-open-file>Abrir archivo</button>
+      <button type="button" class="toast-mini-btn" data-reveal-file>Mostrar en carpeta</button>
+    </div>
+  `;
+
+  toast.querySelector("[data-open-file]")!.addEventListener("click", () => {
+    void api.openFileInOs(result.path).catch((e) => showStatusToast(String(e), "error"));
+  });
+  toast.querySelector("[data-reveal-file]")!.addEventListener("click", () => {
+    void api.revealInFolder(result.path).catch((e) => showStatusToast(String(e), "error"));
+  });
+
+  host.appendChild(toast);
+
+  window.setTimeout(() => {
+    toast.classList.add("fade-out");
+    window.setTimeout(() => toast.remove(), 240);
+  }, 6500);
+}
+
+export function saveTemplateDialog(
+  defaultName: string
+): Promise<{ name: string; description: string; category: string } | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <h3>Guardar nota como plantilla</h3>
+          <button class="icon-btn-xs" data-cancel title="Cerrar">✕</button>
+        </div>
+        <form class="modal-body" id="tpl-save-form">
+          <div class="form-field">
+            <label for="tpl-name">Nombre de la plantilla</label>
+            <input id="tpl-name" type="text" required maxlength="64" value="${escapeHtml(defaultName)}" placeholder="Ej. Informe semanal" />
+          </div>
+          <div class="form-field">
+            <label for="tpl-category">Categoría</label>
+            <input id="tpl-category" type="text" maxlength="32" value="Personalizada" placeholder="Trabajo, Estudio, Personal..." />
+          </div>
+          <div class="form-field">
+            <label for="tpl-desc">Descripción breve (opcional)</label>
+            <input id="tpl-desc" type="text" maxlength="120" placeholder="Para qué sirve esta plantilla..." />
+          </div>
+          <div class="modal-footer">
+            <span></span>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-ghost" data-cancel>Cancelar</button>
+              <button type="submit" class="btn btn-primary">Guardar plantilla</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+
+    const cleanup = (val: { name: string; description: string; category: string } | null) => {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+      resolve(val);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cleanup(null);
+    };
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) cleanup(null);
+    });
+    overlay.querySelectorAll("[data-cancel]").forEach((el) => {
+      el.addEventListener("click", () => cleanup(null));
+    });
+    const nameInput = overlay.querySelector<HTMLInputElement>("#tpl-name")!;
+    overlay.querySelector<HTMLFormElement>("#tpl-save-form")!.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = nameInput.value.trim();
+      if (!name) return;
+      const category =
+        overlay.querySelector<HTMLInputElement>("#tpl-category")!.value.trim() || "Personalizada";
+      const description = overlay.querySelector<HTMLInputElement>("#tpl-desc")!.value.trim();
+      cleanup({ name, description, category });
+    });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(overlay);
+    nameInput.focus();
+    nameInput.select();
+  });
+}
+
+export function batchExportDialog(
+  folders: Folder[],
+  defaultFolderId: string | null
+): Promise<{
+  folderId: string | null;
+  format: Exclude<ExportFormat, "pdf">;
+  asZip: boolean;
+} | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <h3>Exportación en lote</h3>
+          <button class="icon-btn-xs" data-cancel title="Cerrar">✕</button>
+        </div>
+        <form class="modal-body" id="batch-exp-form">
+          <div class="form-field">
+            <label for="be-scope">Notas a exportar</label>
+            <select id="be-scope">
+              <option value="">Todas las notas activas</option>
+              ${folders
+                .map(
+                  (f) =>
+                    `<option value="${f.id}" ${defaultFolderId === f.id ? "selected" : ""}>Carpeta: ${escapeHtml(f.name)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="be-format">Formato de los archivos</label>
+            <select id="be-format">
+              <option value="md">Markdown (.md)</option>
+              <option value="docx">Microsoft Word (.docx)</option>
+              <option value="odt">OpenDocument Text (.odt)</option>
+              <option value="html">HTML autónomo (.html)</option>
+              <option value="txt">Texto plano (.txt)</option>
+            </select>
+          </div>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="be-zip" checked />
+            <span>Empaquetar en un archivo .zip dentro de la carpeta de exportaciones</span>
+          </label>
+          <div class="modal-footer">
+            <span></span>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-ghost" data-cancel>Cancelar</button>
+              <button type="submit" class="btn btn-primary">Exportar ahora</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+
+    const cleanup = (
+      val: { folderId: string | null; format: Exclude<ExportFormat, "pdf">; asZip: boolean } | null
+    ) => {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+      resolve(val);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cleanup(null);
+    };
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) cleanup(null);
+    });
+    overlay.querySelectorAll("[data-cancel]").forEach((el) => {
+      el.addEventListener("click", () => cleanup(null));
+    });
+    overlay.querySelector<HTMLFormElement>("#batch-exp-form")!.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const folderId = overlay.querySelector<HTMLSelectElement>("#be-scope")!.value || null;
+      const format = overlay.querySelector<HTMLSelectElement>("#be-format")!
+        .value as Exclude<ExportFormat, "pdf">;
+      const asZip = overlay.querySelector<HTMLInputElement>("#be-zip")!.checked;
+      cleanup({ folderId, format, asZip });
+    });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(overlay);
+  });
 }

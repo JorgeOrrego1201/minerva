@@ -93,6 +93,53 @@ export interface AppSettings {
   theme: "light" | "dark";
   minimizeToTray: boolean;
   soundEnabled: boolean;
+  exportDir: string | null;
+  spellcheckEnabled: boolean;
+  editorZoom: number;
+  editorWidthMode: "standard" | "full";
+}
+
+export interface NoteSnapshot {
+  id: string;
+  noteId: string;
+  title: string;
+  contentHtml: string;
+  contentPlain: string;
+  wordCount: number;
+  reason: string;
+  createdAt: string;
+}
+
+export interface NoteTemplate {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  contentHtml: string;
+  isBuiltin: boolean;
+  createdAt: string;
+}
+
+export interface CreateTemplateInput {
+  name: string;
+  description?: string;
+  category?: string;
+  contentHtml: string;
+}
+
+export type ExportFormat = "txt" | "md" | "html" | "docx" | "odt" | "pdf";
+
+export interface ExportResult {
+  path: string;
+  format: string;
+  bytesWritten: number;
+}
+
+export interface ImportedDocument {
+  title: string;
+  contentHtml: string;
+  contentPlain: string;
+  sourceFormat: string;
 }
 
 export interface DataInfo {

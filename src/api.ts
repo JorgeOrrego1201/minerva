@@ -1,13 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
   BackupSnapshot,
   CreateEventInput,
   CreateNoteInput,
+  CreateTemplateInput,
   DataInfo,
+  ExportFormat,
+  ExportResult,
   Folder,
+  ImportedDocument,
   Note,
+  NoteSnapshot,
+  NoteTemplate,
   ReminderEvent,
   UpdateEventInput,
   UpdateNoteInput,
@@ -19,7 +26,27 @@ const mockStore = {
   folders: [] as Folder[],
   notes: [] as Note[],
   events: [] as ReminderEvent[],
-  settings: { theme: "light", minimizeToTray: true, soundEnabled: true } as AppSettings,
+  snapshots: [] as NoteSnapshot[],
+  templates: [
+    {
+      id: "tpl-blank",
+      name: "En blanco",
+      description: "Comienza con una página limpia.",
+      category: "General",
+      contentHtml: "<p></p>",
+      isBuiltin: true,
+      createdAt: new Date().toISOString().slice(0, 19),
+    },
+  ] as NoteTemplate[],
+  settings: {
+    theme: "light",
+    minimizeToTray: true,
+    soundEnabled: true,
+    exportDir: null,
+    spellcheckEnabled: true,
+    editorZoom: 100,
+    editorWidthMode: "standard",
+  } as AppSettings,
 };
 
 export const api = {
@@ -310,5 +337,220 @@ export const api = {
   async onTrayNewReminder(cb: () => void): Promise<UnlistenFn> {
     if (!isTauri()) return () => {};
     return listen("tray-new-reminder", () => cb());
+  },
+
+  // ==================== EXPORT, IMPORT & NATIVE DIALOGS ====================
+
+  async getExportDir(): Promise<string> {
+    if (!isTauri()) return "Documentos\\Minerva";
+    return invoke<string>("get_export_dir");
+  },
+
+  async openExportFolder(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("open_export_folder");
+  },
+
+  async openFileInOs(path: string): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("open_file_in_os", { path });
+  },
+
+  async revealInFolder(path: string): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("reveal_in_folder", { path });
+  },
+
+  async pickExportDirectory(defaultPath?: string): Promise<string | null> {
+    if (!isTauri()) return null;
+    const picked = await openDialog({
+      directory: true,
+      multiple: false,
+      defaultPath: defaultPath || undefined,
+      title: "Seleccionar carpeta predeterminada de exportaciones",
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  async pickSaveExportPath(
+    defaultDir: string,
+    suggestedName: string,
+    format: ExportFormat
+  ): Promise<string | null> {
+    if (!isTauri()) return null;
+    const filterMap: Record<ExportFormat, { name: string; extensions: string[] }> = {
+      txt: { name: "Texto plano", extensions: ["txt"] },
+      md: { name: "Markdown", extensions: ["md"] },
+      html: { name: "Documento HTML", extensions: ["html"] },
+      docx: { name: "Microsoft Word", extensions: ["docx"] },
+      odt: { name: "OpenDocument Text", extensions: ["odt"] },
+      pdf: { name: "Documento PDF", extensions: ["pdf"] },
+    };
+    const sep = defaultDir.includes("\\") ? "\\" : "/";
+    const base = defaultDir.replace(/[\\/]+$/, "");
+    const safeName = (suggestedName || "Nota").replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
+    const defaultPath = `${base}${sep}${safeName}.${format}`;
+
+    const picked = await saveDialog({
+      title: `Guardar nota como .${format}`,
+      defaultPath,
+      filters: [filterMap[format]],
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  async pickImportDocumentPath(): Promise<string | null> {
+    if (!isTauri()) return null;
+    const picked = await openDialog({
+      multiple: false,
+      title: "Importar documento a Minerva",
+      filters: [
+        {
+          name: "Documentos soportados",
+          extensions: ["md", "markdown", "txt", "html", "htm", "docx"],
+        },
+      ],
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  async exportNoteToPath(params: {
+    title: string;
+    html: string;
+    prosemirrorJson?: unknown;
+    format: ExportFormat;
+    targetPath: string;
+  }): Promise<ExportResult> {
+    if (!isTauri()) {
+      return { path: params.targetPath, format: params.format, bytesWritten: params.html.length };
+    }
+    return invoke<ExportResult>("export_note_to_path", {
+      title: params.title,
+      html: params.html,
+      prosemirrorJson: params.prosemirrorJson ?? null,
+      format: params.format,
+      targetPath: params.targetPath,
+    });
+  },
+
+  async quickExportNote(params: {
+    title: string;
+    html: string;
+    prosemirrorJson?: unknown;
+    format: ExportFormat;
+  }): Promise<ExportResult> {
+    if (!isTauri()) {
+      return {
+        path: `Documentos/Minerva/${params.title || "Nota"}.${params.format}`,
+        format: params.format,
+        bytesWritten: params.html.length,
+      };
+    }
+    return invoke<ExportResult>("quick_export_note", {
+      title: params.title,
+      html: params.html,
+      prosemirrorJson: params.prosemirrorJson ?? null,
+      format: params.format,
+    });
+  },
+
+  async exportNotesBatch(params: {
+    folderId?: string | null;
+    format: Exclude<ExportFormat, "pdf">;
+    asZip?: boolean;
+    targetPath?: string | null;
+  }): Promise<ExportResult> {
+    if (!isTauri()) {
+      return { path: "Documentos/Minerva/export.zip", format: "zip", bytesWritten: 0 };
+    }
+    return invoke<ExportResult>("export_notes_batch", {
+      folderId: params.folderId ?? null,
+      format: params.format,
+      targetPath: params.targetPath ?? null,
+      asZip: params.asZip ?? true,
+    });
+  },
+
+  async importDocumentFile(path: string): Promise<ImportedDocument> {
+    if (!isTauri()) {
+      throw new Error("La importación nativa requiere la aplicación de escritorio Minerva");
+    }
+    return invoke<ImportedDocument>("import_document_file", { path });
+  },
+
+  // ==================== SNAPSHOTS & TEMPLATES ====================
+
+  async listNoteSnapshots(noteId: string): Promise<NoteSnapshot[]> {
+    if (!isTauri()) return mockStore.snapshots.filter((s) => s.noteId === noteId);
+    return invoke<NoteSnapshot[]>("list_note_snapshots", { noteId });
+  },
+
+  async createNoteSnapshot(noteId: string, reason = "auto"): Promise<NoteSnapshot> {
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === noteId)!;
+      const s: NoteSnapshot = {
+        id: crypto.randomUUID(),
+        noteId,
+        title: n.title,
+        contentHtml: n.contentHtml,
+        contentPlain: n.contentPlain,
+        wordCount: n.contentPlain.split(/\s+/).filter(Boolean).length,
+        reason,
+        createdAt: new Date().toISOString().slice(0, 19),
+      };
+      mockStore.snapshots.unshift(s);
+      return s;
+    }
+    return invoke<NoteSnapshot>("create_note_snapshot", { noteId, reason });
+  },
+
+  async restoreNoteSnapshot(snapshotId: string): Promise<Note> {
+    if (!isTauri()) {
+      const s = mockStore.snapshots.find((x) => x.id === snapshotId)!;
+      const n = mockStore.notes.find((x) => x.id === s.noteId)!;
+      n.title = s.title;
+      n.contentHtml = s.contentHtml;
+      n.contentPlain = s.contentPlain;
+      return n;
+    }
+    return invoke<Note>("restore_note_snapshot", { snapshotId });
+  },
+
+  async deleteNoteSnapshot(snapshotId: string): Promise<void> {
+    if (!isTauri()) {
+      mockStore.snapshots = mockStore.snapshots.filter((s) => s.id !== snapshotId);
+      return;
+    }
+    return invoke("delete_note_snapshot", { snapshotId });
+  },
+
+  async listTemplates(): Promise<NoteTemplate[]> {
+    if (!isTauri()) return mockStore.templates;
+    return invoke<NoteTemplate[]>("list_templates");
+  },
+
+  async createTemplate(input: CreateTemplateInput): Promise<NoteTemplate> {
+    if (!isTauri()) {
+      const t: NoteTemplate = {
+        id: crypto.randomUUID(),
+        name: input.name,
+        description: input.description ?? "",
+        category: input.category ?? "Personalizada",
+        contentHtml: input.contentHtml,
+        isBuiltin: false,
+        createdAt: new Date().toISOString().slice(0, 19),
+      };
+      mockStore.templates.push(t);
+      return t;
+    }
+    return invoke<NoteTemplate>("create_template", { input });
+  },
+
+  async deleteTemplate(id: string): Promise<void> {
+    if (!isTauri()) {
+      mockStore.templates = mockStore.templates.filter((t) => t.id !== id);
+      return;
+    }
+    return invoke("delete_template", { id });
   },
 };

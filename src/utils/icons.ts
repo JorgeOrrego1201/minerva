@@ -137,4 +137,38 @@ export const icons = {
     ),
   clearFormat: (s = 15) =>
     svg(`<path d="M4 7V4h16v3"/><path d="M5 20h6"/><path d="M13 4 8 20"/><line x1="16" y1="15" x2="21" y2="20"/><line x1="21" y1="15" x2="16" y2="20"/>`, s),
+
+  // v2.1+ Editor & Export Icons
+  outline: (s = 15) =>
+    svg(`<line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="17" y2="18"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/>`, s),
+  history: (s = 15) =>
+    svg(`<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><polyline points="12 7 12 12 15.5 14"/>`, s),
+  templates: (s = 15) =>
+    svg(`<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>`, s),
+  upload: (s = 15) =>
+    svg(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>`, s),
+  formatPainter: (s = 15) =>
+    svg(`<rect x="3" y="3" width="14" height="6" rx="1.5"/><path d="M17 6h2a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-7v3"/><rect x="10.5" y="14" width="3" height="7" rx="1"/>`, s),
+  superscript: (s = 15) =>
+    svg(`<path d="m4 19 8-8"/><path d="m12 19-8-8"/><path d="M17 5h2a1.5 1.5 0 0 1 0 3h-1.5a1.5 1.5 0 0 0 0 3H20"/>`, s),
+  subscript: (s = 15) =>
+    svg(`<path d="m4 5 8 8"/><path d="m12 5-8 8"/><path d="M17 14h2a1.5 1.5 0 0 1 0 3h-1.5a1.5 1.5 0 0 0 0 3H20"/>`, s),
+  codeBlock: (s = 15) =>
+    svg(`<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="9 9 6 12 9 15"/><polyline points="15 9 18 12 15 15"/><line x1="13" y1="8" x2="11" y2="16"/>`, s),
+  caseChange: (s = 15) =>
+    svg(`<path d="m3 16 4-10 4 10"/><line x1="4.5" y1="13" x2="9.5" y2="13"/><path d="M15 11.5a2.5 2.5 0 1 1 5 0V16"/><path d="M20 13.5a2.5 2.5 0 1 0 0 2.5"/>`, s),
+  paraSpacing: (s = 15) =>
+    svg(`<path d="M5 4v16"/><polyline points="3 6 5 4 7 6"/><polyline points="3 18 5 20 7 18"/><rect x="11" y="5" width="9" height="4" rx="1"/><rect x="11" y="15" width="9" height="4" rx="1"/>`, s),
+  tag: (s = 14) =>
+    svg(`<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>`, s),
+  pageWidth: (s = 14) =>
+    svg(`<polyline points="7 8 3 12 7 16"/><polyline points="17 8 21 12 17 16"/><line x1="3" y1="12" x2="21" y2="12"/>`, s),
+  folderOpen: (s = 15) =>
+    svg(`<path d="M2 19V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>`, s),
+  calendarPlus: (s = 14) =>
+    svg(`<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>`, s),
+  sparkles: (s = 14) =>
+    svg(`<path d="m12 3-1.9 5.1L5 10l5.1 1.9L12 17l1.9-5.1L19 10l-5.1-1.9Z"/>`, s),
+  zipBox: (s = 15) =>
+    svg(`<path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>`, s),
 };

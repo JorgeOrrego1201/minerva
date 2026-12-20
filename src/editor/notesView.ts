@@ -6,22 +6,51 @@ import TextStyle from "@tiptap/extension-text-style";
 import Color from "@tiptap/extension-color";
 import Highlight from "@tiptap/extension-highlight";
 import FontFamily from "@tiptap/extension-font-family";
-import Image from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
 import Table from "@tiptap/extension-table";
 import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
 import TableRow from "@tiptap/extension-table-row";
 import TaskList from "@tiptap/extension-task-list";
-import TaskItem from "@tiptap/extension-task-item";
 import Placeholder from "@tiptap/extension-placeholder";
+import Superscript from "@tiptap/extension-superscript";
+import Subscript from "@tiptap/extension-subscript";
+import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
+import { common, createLowlight } from "lowlight";
 import { FontSize } from "./fontSizeExtension";
 import { LineHeight } from "./lineHeightExtension";
+import { ParagraphSpacing } from "./paragraphSpacingExtension";
+import { InteractiveImage } from "./interactiveImageExtension";
+import { CalendarTaskItem } from "./calendarTaskItemExtension";
+import { EditorTriggerMenus } from "./slashCommandMenu";
+import { EditorBubbleMenu } from "./bubbleMenu";
+import { openVersionHistoryModal } from "./historyModal";
+import { openTemplatesGalleryModal } from "./templatesModal";
+import {
+  applyFormatStyle,
+  applyTextCaseToSelection,
+  captureFormatStyle,
+  computeDocumentStats,
+  extractDocumentOutline,
+  extractTagsFromText,
+  type CopiedFormatStyle,
+  type TextCaseMode,
+} from "./editorHelpers";
 import { api } from "../api";
-import type { Folder, Note } from "../types";
-import { escapeHtml, formatRelativeDateEs } from "../utils/date";
-import { confirmDialog, folderDialog, linkDialog, showStatusToast } from "../utils/dialogs";
+import type { AppSettings, ExportFormat, Folder, Note, NoteTemplate, ReminderEvent } from "../types";
+import { escapeHtml, formatFullDateEs, formatRelativeDateEs, formatTimeHM, parseLocalIso } from "../utils/date";
+import {
+  batchExportDialog,
+  confirmDialog,
+  folderDialog,
+  linkDialog,
+  saveTemplateDialog,
+  showExportSuccessToast,
+  showStatusToast,
+} from "../utils/dialogs";
 import { icons } from "../utils/icons";
+
+const lowlight = createLowlight(common);
 
 const HEADING_STYLES = [
   { id: "p", label: "Texto normal", previewSize: "13.5px", previewWeight: "400" },
@@ -55,6 +84,8 @@ const LINE_HEIGHT_PRESETS = [
   { value: "2.5", label: "2,5 · Amplio" },
 ];
 
+const PARA_SPACE_PRESETS = [0, 4, 6, 8, 12, 16, 24];
+
 const TEXT_COLORS = [
   "#0F172A",
   "#475569",
@@ -78,26 +109,53 @@ const HIGHLIGHT_COLORS = [
 const TABLE_GRID_ROWS = 8;
 const TABLE_GRID_COLS = 8;
 
+export interface NotesViewCallbacks {
+  onNotesChanged?: (notes: Note[]) => void;
+  onScheduleTask?: (taskText: string, noteId: string, noteTitle: string) => void;
+  onEditorPrefsChanged?: (patch: {
+    editorZoom?: number;
+    editorWidthMode?: "standard" | "full";
+  }) => void;
+}
+
 export class NotesView {
   private root: HTMLElement;
+  private callbacks: NotesViewCallbacks;
   private folders: Folder[] = [];
   private notes: Note[] = [];
+  private allActiveNotesCache: Note[] = [];
   private trashedNotes: Note[] = [];
   private viewingTrash = false;
   private selectedFolderId: string | null = null;
+  private selectedTag: string | null = null;
   private activeNote: Note | null = null;
   private searchQuery = "";
   private editor: Editor | null = null;
+  private triggerMenus: EditorTriggerMenus | null = null;
+  private bubbleMenu: EditorBubbleMenu | null = null;
   private saveTimer: number | null = null;
   private searchTimer: number | null = null;
   private isHydrating = false;
   private sidebarCollapsed = false;
-  private onNotesChanged?: (notes: Note[]) => void;
+  private outlineOpen = false;
+  private spellcheckEnabled = true;
+  private editorZoom = 100;
+  private editorWidthMode: "standard" | "full" = "standard";
+
+  // Format Painter state
+  private copiedFormat: CopiedFormatStyle | null = null;
+  private formatPainterArmed = false;
+
+  // Auto-snapshot tracking
+  private lastSnapshotTimeByNote = new Map<string, number>();
+  private lastSnapshotWordsByNote = new Map<string, number>();
 
   // DOM refs
   private layoutEl!: HTMLElement;
   private sidebarToggleBtns: HTMLButtonElement[] = [];
   private folderListEl!: HTMLElement;
+  private tagsSectionEl!: HTMLElement;
+  private tagListEl!: HTMLElement;
   private notesListEl!: HTMLElement;
   private listHeadingEl!: HTMLElement;
   private emptyTrashBtnEl!: HTMLButtonElement;
@@ -109,8 +167,16 @@ export class NotesView {
   private titleInputEl!: HTMLInputElement;
   private folderSelectEl!: HTMLSelectElement;
   private pinBtnEl!: HTMLButtonElement;
+  private outlineToggleBtnEl!: HTMLButtonElement;
+  private outlinePanelEl!: HTMLElement;
+  private outlineListEl!: HTMLElement;
+  private editorScrollWrapEl!: HTMLElement;
+  private editorPaperEl!: HTMLElement;
   private saveStatusEl!: HTMLElement;
-  private wordCountEl!: HTMLElement;
+  private wordCountBtnEl!: HTMLButtonElement;
+  private statsPopoverEl!: HTMLElement;
+  private zoomLabelEl!: HTMLElement;
+  private widthToggleBtnEl!: HTMLButtonElement;
   private toolbarEl!: HTMLElement;
   private linkBarEl!: HTMLElement;
   private linkBarUrlEl!: HTMLElement;
@@ -126,12 +192,20 @@ export class NotesView {
   private fontSizeInputEl!: HTMLInputElement;
   private lineHeightLabelEl!: HTMLElement;
 
-  constructor(root: HTMLElement, onNotesChanged?: (notes: Note[]) => void) {
+  constructor(root: HTMLElement, callbacks: NotesViewCallbacks = {}) {
     this.root = root;
-    this.onNotesChanged = onNotesChanged;
+    this.callbacks = callbacks;
     this.renderShell();
     this.initEditor();
     this.bindShellEvents();
+  }
+
+  public applyEditorSettings(settings: AppSettings): void {
+    this.spellcheckEnabled = settings.spellcheckEnabled;
+    this.editorZoom = Math.min(200, Math.max(75, settings.editorZoom || 100));
+    this.editorWidthMode = settings.editorWidthMode === "full" ? "full" : "standard";
+    this.syncSpellcheckDom();
+    this.syncZoomAndWidthDom();
   }
 
   public async load(): Promise<void> {
@@ -160,16 +234,22 @@ export class NotesView {
     }
   }
 
-  public async createNewNote(): Promise<void> {
+  public async createNewNote(template?: NoteTemplate): Promise<void> {
     if (this.viewingTrash) {
       this.viewingTrash = false;
       this.renderFolders();
     }
+    this.selectedTag = null;
+    const isBlank = !template || template.id === "tpl-blank";
+    const title = isBlank ? "Nueva nota" : template.name;
+    const html = isBlank ? "<p></p>" : template.contentHtml;
+    const plain = isBlank ? "" : html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
     const note = await api.createNote({
       folderId: this.selectedFolderId,
-      title: "Nueva nota",
-      contentHtml: "<p></p>",
-      contentPlain: "",
+      title,
+      contentHtml: html,
+      contentPlain: plain,
     });
     await this.refreshNotes();
     await this.selectNote(note.id);
@@ -177,9 +257,121 @@ export class NotesView {
     this.titleInputEl.select();
   }
 
+  public async createNoteFromMeetingEvent(ev: ReminderEvent): Promise<Note> {
+    if (this.viewingTrash) {
+      this.viewingTrash = false;
+      this.renderFolders();
+    }
+    this.selectedTag = null;
+    const dt = parseLocalIso(ev.startAt);
+    const dateLabel = formatFullDateEs(dt);
+    const timeLabel = ev.allDay
+      ? "Todo el día"
+      : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`;
+    const safeTitle = escapeHtml(ev.title);
+    const safeDesc = ev.description
+      ? `<p>${escapeHtml(ev.description).replace(/\n/g, "<br>")}</p>`
+      : `<p>Temas principales por tratar en esta reunión.</p>`;
+
+    const contentHtml = `
+      <h1>Reunión: ${safeTitle}</h1>
+      <p><strong>Fecha:</strong> ${escapeHtml(dateLabel)} &nbsp;·&nbsp; <strong>Horario:</strong> ${escapeHtml(timeLabel)} &nbsp;·&nbsp; <strong>Categoría:</strong> ${escapeHtml(ev.category)}</p>
+      <h2>Contexto y agenda</h2>
+      ${safeDesc}
+      <h2>Acuerdos y notas</h2>
+      <ul><li><p></p></li></ul>
+      <h2>Tareas y compromisos</h2>
+      <ul data-type="taskList">
+        <li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Definir próximos pasos</p></div></li>
+      </ul>
+    `.trim();
+
+    const contentPlain = `Reunión: ${ev.title}. Fecha: ${dateLabel}. Horario: ${timeLabel}. ${ev.description || ""}`.trim();
+    const note = await api.createNote({
+      folderId: this.selectedFolderId,
+      title: `Reunión: ${ev.title}`,
+      contentHtml,
+      contentPlain,
+    });
+    await this.refreshNotes();
+    await this.selectNote(note.id);
+    return note;
+  }
+
+  public async openTemplatesGallery(): Promise<void> {
+    await openTemplatesGalleryModal(async (tpl) => {
+      await this.createNewNote(tpl);
+      showStatusToast(`Nota creada desde "${tpl.name}"`, "success");
+    });
+  }
+
+  public async openVersionHistory(): Promise<void> {
+    if (!this.activeNote) {
+      showStatusToast("Abre una nota para ver su historial de versiones", "info");
+      return;
+    }
+    await this.flushPendingSave();
+    await openVersionHistoryModal(this.activeNote, async (restored) => {
+      await this.refreshNotes();
+      await this.selectNote(restored.id);
+    });
+  }
+
+  public async openImportDocumentDialog(): Promise<void> {
+    try {
+      const picked = await api.pickImportDocumentPath();
+      if (!picked) return;
+      const imported = await api.importDocumentFile(picked);
+      if (this.viewingTrash) {
+        this.viewingTrash = false;
+        this.renderFolders();
+      }
+      this.selectedTag = null;
+      const created = await api.createNote({
+        folderId: this.selectedFolderId,
+        title: imported.title || "Documento importado",
+        contentHtml: imported.contentHtml || "<p></p>",
+        contentPlain: imported.contentPlain || "",
+      });
+      await this.refreshNotes();
+      await this.selectNote(created.id);
+      showStatusToast(
+        `Documento .${imported.sourceFormat} importado como "${created.title}"`,
+        "success"
+      );
+    } catch (err) {
+      showStatusToast(`No se pudo importar: ${err}`, "error");
+    }
+  }
+
+  public async openBatchExport(): Promise<void> {
+    const choice = await batchExportDialog(this.folders, this.selectedFolderId);
+    if (!choice) return;
+    try {
+      const result = await api.exportNotesBatch({
+        folderId: choice.folderId,
+        format: choice.format,
+        asZip: choice.asZip,
+      });
+      showExportSuccessToast(result, "Exportación en lote completada");
+    } catch (err) {
+      showStatusToast(`Error en exportación en lote: ${err}`, "error");
+    }
+  }
+
+  public toggleOutline(force?: boolean): void {
+    this.outlineOpen = force !== undefined ? force : !this.outlineOpen;
+    this.outlinePanelEl.classList.toggle("hidden", !this.outlineOpen);
+    this.outlineToggleBtnEl.classList.toggle("active", this.outlineOpen);
+    if (this.outlineOpen) {
+      this.refreshOutline();
+    }
+  }
+
   public async openNoteById(noteId: string): Promise<void> {
     this.viewingTrash = false;
     this.selectedFolderId = null;
+    this.selectedTag = null;
     this.searchQuery = "";
     this.searchInputEl.value = "";
     this.renderFolders();
@@ -188,7 +380,11 @@ export class NotesView {
   }
 
   public getAllNotes(): Note[] {
-    return this.notes;
+    return this.allActiveNotesCache.length > 0 ? this.allActiveNotesCache : this.notes;
+  }
+
+  public getAllFolders(): Folder[] {
+    return this.folders;
   }
 
   public toggleSidebar(forceState?: boolean): void {
@@ -218,6 +414,34 @@ export class NotesView {
     });
   }
 
+  private syncSpellcheckDom(): void {
+    const pm = this.root.querySelector<HTMLElement>(".notacal-prosemirror");
+    if (pm) {
+      pm.setAttribute("spellcheck", this.spellcheckEnabled ? "true" : "false");
+      pm.setAttribute("lang", "es");
+    }
+    if (this.titleInputEl) {
+      this.titleInputEl.spellcheck = this.spellcheckEnabled;
+    }
+  }
+
+  private syncZoomAndWidthDom(): void {
+    if (!this.editorPaperEl) return;
+    this.editorPaperEl.classList.toggle("width-full", this.editorWidthMode === "full");
+    this.editorPaperEl.style.setProperty("--editor-zoom", String(this.editorZoom / 100));
+    if (this.zoomLabelEl) {
+      this.zoomLabelEl.textContent = `${this.editorZoom}%`;
+    }
+    if (this.widthToggleBtnEl) {
+      const isFull = this.editorWidthMode === "full";
+      this.widthToggleBtnEl.classList.toggle("active", isFull);
+      this.widthToggleBtnEl.title = isFull
+        ? "Cambiar a ancho estándar (lectura/A4)"
+        : "Cambiar a ancho completo";
+      this.widthToggleBtnEl.innerHTML = `${icons.pageWidth(13)} <span>${isFull ? "Completo" : "Estándar"}</span>`;
+    }
+  }
+
   private renderShell(): void {
     const gridCells: string[] = [];
     for (let r = 1; r <= TABLE_GRID_ROWS; r++) {
@@ -232,21 +456,36 @@ export class NotesView {
       <div class="notes-layout" id="notes-layout">
         <aside class="notes-sidebar">
           <div class="notes-sidebar-header">
-            <button class="btn btn-primary btn-block" id="btn-new-note">
-              ${icons.plus(15)} <span>Nueva nota</span>
-            </button>
+            <div class="notes-primary-actions">
+              <button class="btn btn-primary btn-grow" id="btn-new-note">
+                ${icons.plus(15)} <span>Nueva nota</span>
+              </button>
+              <button class="icon-btn-bordered" id="btn-open-templates" title="Crear nota desde plantilla">${icons.templates(15)}</button>
+              <button class="icon-btn-bordered" id="btn-import-doc" title="Importar documento (.md, .txt, .html, .docx)">${icons.upload(15)}</button>
+            </div>
             <div class="search-box">
               <span class="search-icon">${icons.search(14)}</span>
-              <input id="notes-search-input" type="search" placeholder="Buscar notas..." autocomplete="off" />
+              <input id="notes-search-input" type="search" placeholder="Buscar notas o #etiquetas..." autocomplete="off" />
             </div>
           </div>
 
           <div class="folders-section">
             <div class="section-header-row">
               <span class="section-label">Carpetas</span>
-              <button class="icon-btn-xs" id="btn-add-folder" title="Crear carpeta">${icons.plus(14)}</button>
+              <div class="section-row-actions">
+                <button class="icon-btn-xs" id="btn-batch-export" title="Exportar carpeta o todas las notas en lote">${icons.zipBox(13)}</button>
+                <button class="icon-btn-xs" id="btn-add-folder" title="Crear carpeta">${icons.plus(14)}</button>
+              </div>
             </div>
             <div class="folder-chips" id="folder-list"></div>
+          </div>
+
+          <div class="tags-section hidden" id="tags-section">
+            <div class="section-header-row">
+              <span class="section-label">Etiquetas</span>
+              <button class="btn-link hidden" id="btn-clear-tag">Quitar filtro</button>
+            </div>
+            <div class="tag-chips" id="tag-list"></div>
           </div>
 
           <div class="notes-list-section">
@@ -270,8 +509,12 @@ export class NotesView {
             <button class="icon-btn empty-sidebar-toggle" data-toggle-notes-sidebar title="Ocultar panel de notas (Ctrl+\\)">${icons.panelLeft(16)}</button>
             <div class="empty-icon-ring">${icons.notes(28)}</div>
             <h3>Tu espacio de escritura</h3>
-            <p>Crea una nota con tipografía personalizada, interlineado, listas, tablas dinámicas e imágenes.</p>
-            <button class="btn btn-primary" id="btn-empty-new-note">${icons.plus(15)} Crear nota</button>
+            <p>Crea una nota en blanco, elige una plantilla o importa documentos .docx, .md, .html o .txt.</p>
+            <div class="empty-state-actions">
+              <button class="btn btn-primary" id="btn-empty-new-note">${icons.plus(15)} Crear nota</button>
+              <button class="btn btn-ghost" id="btn-empty-templates">${icons.templates(15)} Plantillas</button>
+              <button class="btn btn-ghost" id="btn-empty-import">${icons.upload(15)} Importar</button>
+            </div>
           </div>
 
           <div class="editor-pane hidden" id="editor-pane">
@@ -285,17 +528,38 @@ export class NotesView {
 
             <div class="editor-topbar">
               <button class="icon-btn sidebar-toggle-btn" data-toggle-notes-sidebar title="Ocultar panel de notas (Ctrl+\\)">${icons.panelLeft(16)}</button>
-              <input id="note-title-input" class="note-title-input" type="text" placeholder="Sin título..." />
+              <input id="note-title-input" class="note-title-input" type="text" placeholder="Sin título..." lang="es" />
               <div class="editor-topbar-actions">
                 <select id="note-folder-select" class="select-compact" title="Carpeta"></select>
+                <button class="icon-btn" id="btn-toggle-outline" title="Esquema del documento (Índice)">${icons.outline(15)}</button>
+                <button class="icon-btn" id="btn-version-history" title="Historial de versiones">${icons.history(15)}</button>
                 <button class="icon-btn" id="btn-pin-note" title="Fijar nota">${icons.pin(15)}</button>
                 <button class="icon-btn" id="btn-toggle-find" title="Buscar y reemplazar (Ctrl+F)">${icons.search(15)}</button>
                 <div class="dropdown-wrap">
-                  <button class="icon-btn" id="btn-export-menu" title="Exportar / Imprimir">${icons.download(15)}</button>
-                  <div class="dropdown-menu hidden" id="export-dropdown">
-                    <button data-export="html">Exportar como HTML (.html)</button>
-                    <button data-export="txt">Exportar como texto (.txt)</button>
-                    <button data-export="print">Imprimir / Guardar PDF</button>
+                  <button class="icon-btn" id="btn-export-menu" title="Exportar, Guardar como, Plantilla e Imprimir">${icons.download(15)}</button>
+                  <div class="dropdown-menu dropdown-menu-wide hidden" id="export-dropdown">
+                    <div class="dd-menu-title">Exportación rápida (Documentos\\Minerva)</div>
+                    <div class="quick-export-grid">
+                      <button type="button" data-quick-export="docx">.docx</button>
+                      <button type="button" data-quick-export="pdf">.pdf</button>
+                      <button type="button" data-quick-export="odt">.odt</button>
+                      <button type="button" data-quick-export="md">.md</button>
+                      <button type="button" data-quick-export="html">.html</button>
+                      <button type="button" data-quick-export="txt">.txt</button>
+                    </div>
+                    <div class="dd-divider"></div>
+                    <div class="dd-menu-title">Guardar como...</div>
+                    <button type="button" data-save-export="docx">Microsoft Word (.docx)</button>
+                    <button type="button" data-save-export="odt">OpenDocument Text (.odt)</button>
+                    <button type="button" data-save-export="pdf">PDF directo a archivo (.pdf)</button>
+                    <button type="button" data-save-export="md">Markdown (.md)</button>
+                    <button type="button" data-save-export="html">HTML autónomo (.html)</button>
+                    <button type="button" data-save-export="txt">Texto plano (.txt)</button>
+                    <div class="dd-divider"></div>
+                    <button type="button" data-export-action="print">Imprimir (diálogo del sistema)</button>
+                    <button type="button" data-export-action="save-template">Guardar esta nota como plantilla</button>
+                    <button type="button" data-export-action="batch">Exportar varias notas (.zip)</button>
+                    <button type="button" data-export-action="open-folder">Abrir carpeta de exportaciones</button>
                   </div>
                 </div>
                 <button class="icon-btn danger" id="btn-delete-note" title="Mover a la papelera">${icons.trash(15)}</button>
@@ -303,16 +567,16 @@ export class NotesView {
             </div>
 
             <div class="word-toolbar" id="word-toolbar">
-              <!-- History -->
+              <!-- History & Format Painter -->
               <div class="tb-group">
                 <button class="tb-btn" data-cmd="undo" title="Deshacer (Ctrl+Z)">${icons.undo(15)}</button>
                 <button class="tb-btn" data-cmd="redo" title="Rehacer (Ctrl+Y)">${icons.redo(15)}</button>
+                <button class="tb-btn" id="btn-format-painter" title="Copiar formato (Ctrl+Shift+C / Ctrl+Shift+V)">${icons.formatPainter(14)}</button>
               </div>
               <span class="tb-sep"></span>
 
               <!-- Custom Style, Font Family, Editable Font Size -->
               <div class="tb-group tb-typo-group">
-                <!-- Style dropdown -->
                 <div class="custom-dd-wrap">
                   <button class="tb-dd-trigger tb-dd-style" id="btn-dd-heading" title="Estilo de párrafo">
                     <span class="dd-trigger-label" id="dd-heading-label">Texto normal</span>
@@ -329,7 +593,6 @@ export class NotesView {
                   </div>
                 </div>
 
-                <!-- Font Family dropdown with typeface previews -->
                 <div class="custom-dd-wrap">
                   <button class="tb-dd-trigger tb-dd-font" id="btn-dd-font" title="Tipo de fuente">
                     <span class="dd-trigger-label" id="dd-font-label">Predeterminada</span>
@@ -346,7 +609,6 @@ export class NotesView {
                   </div>
                 </div>
 
-                <!-- Word-style editable Font Size combobox -->
                 <div class="custom-dd-wrap">
                   <div class="font-size-combo" title="Tamaño de letra (escribe cualquier valor y pulsa Enter)">
                     <button type="button" class="fsc-step" id="btn-size-dec" title="Reducir tamaño">−</button>
@@ -377,7 +639,21 @@ export class NotesView {
                 <button class="tb-btn" data-cmd="italic" title="Cursiva (Ctrl+I)">${icons.italic(14)}</button>
                 <button class="tb-btn" data-cmd="underline" title="Subrayado (Ctrl+U)">${icons.underline(14)}</button>
                 <button class="tb-btn" data-cmd="strike" title="Tachado">${icons.strike(14)}</button>
+                <button class="tb-btn" data-cmd="superscript" title="Superíndice (x²)">${icons.superscript(14)}</button>
+                <button class="tb-btn" data-cmd="subscript" title="Subíndice (H₂O)">${icons.subscript(14)}</button>
                 <button class="tb-btn" data-cmd="code" title="Código en línea">${icons.code(14)}</button>
+
+                <!-- Text Case dropdown -->
+                <div class="custom-dd-wrap">
+                  <button class="tb-btn" id="btn-dd-case" title="Cambiar mayúsculas / minúsculas">${icons.caseChange(14)}</button>
+                  <div class="custom-dd-menu hidden" id="menu-dd-case">
+                    <div class="dd-menu-title">Mayúsculas y minúsculas</div>
+                    <button class="custom-dd-item" data-case-mode="sentence"><span>Tipo oración</span></button>
+                    <button class="custom-dd-item" data-case-mode="upper"><span>MAYÚSCULAS</span></button>
+                    <button class="custom-dd-item" data-case-mode="lower"><span>minúsculas</span></button>
+                    <button class="custom-dd-item" data-case-mode="title"><span>Tipo Título</span></button>
+                  </div>
+                </div>
               </div>
               <span class="tb-sep"></span>
 
@@ -416,7 +692,7 @@ export class NotesView {
               </div>
               <span class="tb-sep"></span>
 
-              <!-- Alignment & Line Height -->
+              <!-- Alignment, Line Height & Paragraph Spacing -->
               <div class="tb-group">
                 <button class="tb-btn" data-align="left" title="Alinear a la izquierda">${icons.alignLeft(14)}</button>
                 <button class="tb-btn" data-align="center" title="Centrar">${icons.alignCenter(14)}</button>
@@ -424,11 +700,11 @@ export class NotesView {
                 <button class="tb-btn" data-align="justify" title="Justificar">${icons.alignJustify(14)}</button>
 
                 <div class="custom-dd-wrap">
-                  <button class="tb-btn tb-btn-lh" id="btn-dd-lineheight" title="Interlineado">
+                  <button class="tb-btn tb-btn-lh" id="btn-dd-lineheight" title="Interlineado y espaciado de párrafo">
                     ${icons.lineHeight(14)}
                     <span class="lh-mini-label" id="dd-lh-label"></span>
                   </button>
-                  <div class="custom-dd-menu hidden" id="menu-dd-lineheight">
+                  <div class="custom-dd-menu custom-dd-spacing hidden" id="menu-dd-lineheight">
                     <div class="dd-menu-title">Interlineado</div>
                     ${LINE_HEIGHT_PRESETS.map(
                       (lh) => `
@@ -438,8 +714,26 @@ export class NotesView {
                         </button>`
                     ).join("")}
                     <div class="dd-divider"></div>
+                    <div class="dd-menu-title">Espaciado de párrafo (pt)</div>
+                    <div class="para-spacing-grid">
+                      <label class="ps-field">
+                        <span>Antes</span>
+                        <select id="ps-before-select" class="select-compact-xs">
+                          <option value="">Auto</option>
+                          ${PARA_SPACE_PRESETS.map((pt) => `<option value="${pt}">${pt} pt</option>`).join("")}
+                        </select>
+                      </label>
+                      <label class="ps-field">
+                        <span>Después</span>
+                        <select id="ps-after-select" class="select-compact-xs">
+                          <option value="">Auto</option>
+                          ${PARA_SPACE_PRESETS.map((pt) => `<option value="${pt}">${pt} pt</option>`).join("")}
+                        </select>
+                      </label>
+                    </div>
+                    <div class="dd-divider"></div>
                     <button class="custom-dd-item dd-muted-item" data-lh-val="">
-                      <span>Predeterminado</span>
+                      <span>Restablecer interlineado y espaciado</span>
                     </button>
                   </div>
                 </div>
@@ -450,7 +744,7 @@ export class NotesView {
               <div class="tb-group">
                 <button class="tb-btn" data-cmd="bulletList" title="Lista con viñetas">${icons.bulletList(15)}</button>
                 <button class="tb-btn" data-cmd="orderedList" title="Lista numerada">${icons.orderedList(15)}</button>
-                <button class="tb-btn" data-cmd="taskList" title="Lista de tareas">${icons.taskList(15)}</button>
+                <button class="tb-btn" data-cmd="taskList" title="Lista de tareas (puedes agendarlas en el calendario)">${icons.taskList(15)}</button>
                 <button class="tb-btn" data-cmd="outdent" title="Disminuir sangría (Shift+Tab)">${icons.outdent(14)}</button>
                 <button class="tb-btn" data-cmd="indent" title="Aumentar sangría (Tab)">${icons.indent(14)}</button>
               </div>
@@ -459,6 +753,7 @@ export class NotesView {
               <!-- Insert & Extras -->
               <div class="tb-group">
                 <button class="tb-btn" data-cmd="blockquote" title="Cita">${icons.quote(14)}</button>
+                <button class="tb-btn" data-cmd="codeBlock" title="Bloque de código con resaltado">${icons.codeBlock(14)}</button>
                 <button class="tb-btn" data-cmd="hr" title="Línea divisoria">${icons.hr(14)}</button>
                 <button class="tb-btn" data-cmd="link" title="Insertar / editar enlace">${icons.link(14)}</button>
 
@@ -518,15 +813,43 @@ export class NotesView {
               <button class="icon-btn-xs" id="btn-close-find" title="Cerrar">${icons.close(14)}</button>
             </div>
 
-            <div class="editor-scroll-wrap">
-              <div class="editor-paper" id="editor-paper">
-                <div id="tiptap-editor-mount"></div>
+            <div class="editor-body-row">
+              <aside class="outline-panel hidden" id="outline-panel">
+                <div class="outline-header">
+                  <span>Esquema</span>
+                  <button type="button" class="icon-btn-xs" id="btn-close-outline" title="Cerrar esquema">${icons.close(13)}</button>
+                </div>
+                <div class="outline-list" id="outline-list"></div>
+              </aside>
+
+              <div class="editor-scroll-wrap" id="editor-scroll-wrap">
+                <div class="editor-paper" id="editor-paper">
+                  <div id="tiptap-editor-mount"></div>
+                </div>
               </div>
             </div>
 
             <div class="editor-statusbar">
-              <span id="save-status" class="save-status">Guardado</span>
-              <span id="word-count" class="word-count">0 palabras · 0 caracteres</span>
+              <div class="statusbar-left">
+                <span id="save-status" class="save-status">Guardado</span>
+                <span class="statusbar-hint">Tip: escribe <code>/</code> para comandos o <code>[[</code> para enlazar notas</span>
+              </div>
+              <div class="statusbar-right">
+                <button type="button" class="status-pill-btn" id="btn-page-width" title="Alternar ancho estándar / completo">
+                  ${icons.pageWidth(13)} <span>Estándar</span>
+                </button>
+                <div class="zoom-control" title="Zoom del documento">
+                  <button type="button" class="zoom-step" id="btn-zoom-out" title="Alejar">−</button>
+                  <button type="button" class="zoom-label" id="btn-zoom-reset" title="Restablecer a 100%">100%</button>
+                  <button type="button" class="zoom-step" id="btn-zoom-in" title="Acercar">+</button>
+                </div>
+                <div class="stats-popover-wrap">
+                  <button type="button" id="word-count" class="status-pill-btn word-count-btn" title="Ver estadísticas detalladas">
+                    0 palabras · 0 caracteres
+                  </button>
+                  <div class="stats-popover hidden" id="stats-popover"></div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -538,6 +861,8 @@ export class NotesView {
       this.root.querySelectorAll<HTMLButtonElement>("[data-toggle-notes-sidebar]")
     );
     this.folderListEl = this.root.querySelector("#folder-list")!;
+    this.tagsSectionEl = this.root.querySelector("#tags-section")!;
+    this.tagListEl = this.root.querySelector("#tag-list")!;
     this.notesListEl = this.root.querySelector("#notes-list")!;
     this.listHeadingEl = this.root.querySelector("#notes-list-heading")!;
     this.emptyTrashBtnEl = this.root.querySelector("#btn-empty-trash")!;
@@ -549,8 +874,16 @@ export class NotesView {
     this.titleInputEl = this.root.querySelector("#note-title-input")!;
     this.folderSelectEl = this.root.querySelector("#note-folder-select")!;
     this.pinBtnEl = this.root.querySelector("#btn-pin-note")!;
+    this.outlineToggleBtnEl = this.root.querySelector("#btn-toggle-outline")!;
+    this.outlinePanelEl = this.root.querySelector("#outline-panel")!;
+    this.outlineListEl = this.root.querySelector("#outline-list")!;
+    this.editorScrollWrapEl = this.root.querySelector("#editor-scroll-wrap")!;
+    this.editorPaperEl = this.root.querySelector("#editor-paper")!;
     this.saveStatusEl = this.root.querySelector("#save-status")!;
-    this.wordCountEl = this.root.querySelector("#word-count")!;
+    this.wordCountBtnEl = this.root.querySelector("#word-count")!;
+    this.statsPopoverEl = this.root.querySelector("#stats-popover")!;
+    this.zoomLabelEl = this.root.querySelector("#btn-zoom-reset")!;
+    this.widthToggleBtnEl = this.root.querySelector("#btn-page-width")!;
     this.toolbarEl = this.root.querySelector("#word-toolbar")!;
     this.linkBarEl = this.root.querySelector("#link-context-bar")!;
     this.linkBarUrlEl = this.root.querySelector("#link-bar-url")!;
@@ -573,14 +906,22 @@ export class NotesView {
       extensions: [
         StarterKit.configure({
           heading: { levels: [1, 2, 3] },
+          codeBlock: false,
+        }),
+        CodeBlockLowlight.configure({
+          lowlight,
+          defaultLanguage: "plaintext",
         }),
         Underline,
+        Superscript,
+        Subscript,
         TextStyle,
         Color,
         Highlight.configure({ multicolor: true }),
         FontFamily,
         FontSize,
         LineHeight,
+        ParagraphSpacing,
         TextAlign.configure({
           types: ["heading", "paragraph"],
         }),
@@ -588,13 +929,14 @@ export class NotesView {
           openOnClick: false,
           autolink: true,
           linkOnPaste: true,
+          protocols: ["http", "https", "mailto", "minerva-note"],
           HTMLAttributes: {
             rel: "noopener noreferrer nofollow",
             class: "notacal-link",
-            title: "Ctrl+Clic para abrir enlace",
+            title: "Clic en enlace de nota o Ctrl+Clic para abrir enlace externo",
           },
         }),
-        Image.configure({
+        InteractiveImage.configure({
           inline: false,
           allowBase64: true,
           HTMLAttributes: {
@@ -608,27 +950,47 @@ export class NotesView {
         TableHeader,
         TableCell,
         TaskList,
-        TaskItem.configure({
+        CalendarTaskItem.configure({
           nested: true,
+          onScheduleTask: (taskText) => {
+            if (!this.activeNote) return;
+            this.callbacks.onScheduleTask?.(
+              taskText,
+              this.activeNote.id,
+              this.activeNote.title || "Sin título"
+            );
+          },
         }),
         Placeholder.configure({
           placeholder:
-            "Comienza a escribir... Usa la barra superior para tipografía, interlineado, listas, tablas e imágenes.",
+            "Comienza a escribir... Usa / para insertar bloques, [[ para enlazar notas o #etiquetas.",
         }),
       ],
       editorProps: {
         attributes: {
           class: "notacal-prosemirror",
+          spellcheck: "true",
+          lang: "es",
         },
         handleClick: (_view, _pos, event) => {
           const anchor = (event.target as HTMLElement)?.closest<HTMLAnchorElement>("a[href]");
-          if (anchor && (event.ctrlKey || event.metaKey || this.activeNote?.deletedAt)) {
-            event.preventDefault();
-            const href = anchor.getAttribute("href");
-            if (href) {
-              void api.openExternalUrl(href).catch((err) => showStatusToast(String(err), "error"));
+          if (anchor) {
+            const href = anchor.getAttribute("href") || "";
+            if (href.startsWith("minerva-note://")) {
+              event.preventDefault();
+              const targetId = href.slice("minerva-note://".length);
+              if (targetId) {
+                void this.openNoteById(targetId);
+              }
+              return true;
             }
-            return true;
+            if (event.ctrlKey || event.metaKey || this.activeNote?.deletedAt) {
+              event.preventDefault();
+              if (href) {
+                void api.openExternalUrl(href).catch((err) => showStatusToast(String(err), "error"));
+              }
+              return true;
+            }
           }
           return false;
         },
@@ -661,6 +1023,28 @@ export class NotesView {
           return false;
         },
         handleKeyDown: (_view, event) => {
+          if (this.triggerMenus?.handleKeyDown(event)) {
+            return true;
+          }
+          if (event.key === "Escape" && this.formatPainterArmed) {
+            this.disarmFormatPainter();
+            return true;
+          }
+          if ((event.ctrlKey || event.metaKey) && event.shiftKey && this.editor) {
+            const k = event.key.toLowerCase();
+            if (k === "c") {
+              event.preventDefault();
+              this.copiedFormat = captureFormatStyle(this.editor);
+              showStatusToast("Formato copiado (Ctrl+Shift+V para aplicar)", "info");
+              return true;
+            }
+            if (k === "v" && this.copiedFormat) {
+              event.preventDefault();
+              applyFormatStyle(this.editor, this.copiedFormat);
+              showStatusToast("Formato aplicado", "success");
+              return true;
+            }
+          }
           if (event.key === "Tab" && this.editor) {
             if (this.editor.isActive("listItem") || this.editor.isActive("taskItem")) {
               event.preventDefault();
@@ -679,22 +1063,100 @@ export class NotesView {
       onUpdate: () => {
         if (this.isHydrating || this.activeNote?.deletedAt) return;
         this.updateWordCount();
+        this.refreshOutline();
+        this.triggerMenus?.update();
         this.scheduleAutosave();
       },
       onSelectionUpdate: () => {
         this.syncToolbarState();
+        this.triggerMenus?.update();
+        this.bubbleMenu?.update();
+        if (this.formatPainterArmed && this.copiedFormat && this.editor) {
+          const { empty } = this.editor.state.selection;
+          if (!empty) {
+            applyFormatStyle(this.editor, this.copiedFormat);
+            this.disarmFormatPainter();
+            showStatusToast("Formato aplicado", "success");
+          }
+        }
       },
       onTransaction: () => {
         this.syncToolbarState();
       },
+      onBlur: () => {
+        window.setTimeout(() => {
+          this.bubbleMenu?.hide();
+          this.triggerMenus?.hide();
+        }, 160);
+      },
     });
+
+    this.triggerMenus = new EditorTriggerMenus(this.editor, {
+      getNotes: () => this.getAllNotes(),
+      getTags: () => this.collectAllTags(),
+      onTriggerImageUpload: () => {
+        this.imageFileInputEl.value = "";
+        this.imageFileInputEl.click();
+      },
+      onCreateOrOpenLinkedNote: (title) => {
+        void this.createAndLinkNote(title);
+      },
+    });
+
+    this.bubbleMenu = new EditorBubbleMenu(this.editor, {
+      onOpenLink: () => void this.openLinkPrompt(),
+    });
+
+    this.syncSpellcheckDom();
+    this.syncZoomAndWidthDom();
+  }
+
+  private async createAndLinkNote(title: string): Promise<void> {
+    if (!this.editor) return;
+    const created = await api.createNote({
+      folderId: this.selectedFolderId,
+      title,
+      contentHtml: "<p></p>",
+      contentPlain: "",
+    });
+    const safeTitle = escapeHtml(created.title);
+    this.editor
+      .chain()
+      .focus()
+      .insertContent(
+        `<a href="minerva-note://${created.id}" class="notacal-link minerva-wiki-link">[[${safeTitle}]]</a> `
+      )
+      .run();
+    await this.refreshNotes();
+    showStatusToast(`Nota "${created.title}" creada y enlazada`, "success");
+  }
+
+  private disarmFormatPainter(): void {
+    this.formatPainterArmed = false;
+    this.root.querySelector("#btn-format-painter")?.classList.remove("active");
+    this.editorPaperEl.classList.remove("format-painter-cursor");
   }
 
   private bindShellEvents(): void {
-    this.root.querySelector("#btn-new-note")!.addEventListener("click", () => this.createNewNote());
+    this.root.querySelector("#btn-new-note")!.addEventListener("click", () => void this.createNewNote());
     this.root
       .querySelector("#btn-empty-new-note")!
-      .addEventListener("click", () => this.createNewNote());
+      .addEventListener("click", () => void this.createNewNote());
+    this.root
+      .querySelector("#btn-open-templates")!
+      .addEventListener("click", () => void this.openTemplatesGallery());
+    this.root
+      .querySelector("#btn-empty-templates")!
+      .addEventListener("click", () => void this.openTemplatesGallery());
+    this.root
+      .querySelector("#btn-import-doc")!
+      .addEventListener("click", () => void this.openImportDocumentDialog());
+    this.root
+      .querySelector("#btn-empty-import")!
+      .addEventListener("click", () => void this.openImportDocumentDialog());
+    this.root
+      .querySelector("#btn-batch-export")!
+      .addEventListener("click", () => void this.openBatchExport());
 
     this.sidebarToggleBtns.forEach((btn) => {
       btn.addEventListener("click", () => this.toggleSidebar());
@@ -706,6 +1168,56 @@ export class NotesView {
     }
     this.applySidebarState();
 
+    // Outline toggle & scroll sync
+    this.outlineToggleBtnEl.addEventListener("click", () => this.toggleOutline());
+    this.root.querySelector("#btn-close-outline")!.addEventListener("click", () => this.toggleOutline(false));
+    this.editorScrollWrapEl.addEventListener("scroll", () => {
+      this.bubbleMenu?.hide();
+      if (this.outlineOpen) this.highlightVisibleOutlineItem();
+    });
+
+    // Version history button
+    this.root.querySelector("#btn-version-history")!.addEventListener("click", () => {
+      void this.openVersionHistory();
+    });
+
+    // Clear tag filter
+    this.root.querySelector("#btn-clear-tag")!.addEventListener("click", () => {
+      this.selectedTag = null;
+      this.renderTags();
+      this.renderNotesList();
+    });
+
+    // Zoom & Page Width controls
+    const setZoom = (next: number) => {
+      this.editorZoom = Math.min(200, Math.max(75, next));
+      this.syncZoomAndWidthDom();
+      this.callbacks.onEditorPrefsChanged?.({ editorZoom: this.editorZoom });
+    };
+    this.root.querySelector("#btn-zoom-out")!.addEventListener("click", () => setZoom(this.editorZoom - 10));
+    this.root.querySelector("#btn-zoom-in")!.addEventListener("click", () => setZoom(this.editorZoom + 10));
+    this.root.querySelector("#btn-zoom-reset")!.addEventListener("click", () => setZoom(100));
+
+    this.widthToggleBtnEl.addEventListener("click", () => {
+      this.editorWidthMode = this.editorWidthMode === "standard" ? "full" : "standard";
+      this.syncZoomAndWidthDom();
+      this.callbacks.onEditorPrefsChanged?.({ editorWidthMode: this.editorWidthMode });
+    });
+
+    // Format Painter button
+    this.root.querySelector("#btn-format-painter")!.addEventListener("click", () => {
+      if (!this.editor || this.activeNote?.deletedAt) return;
+      if (this.formatPainterArmed) {
+        this.disarmFormatPainter();
+        return;
+      }
+      this.copiedFormat = captureFormatStyle(this.editor);
+      this.formatPainterArmed = true;
+      this.root.querySelector("#btn-format-painter")!.classList.add("active");
+      this.editorPaperEl.classList.add("format-painter-cursor");
+      showStatusToast("Selecciona texto para aplicar el formato copiado (Esc para cancelar)", "info");
+    });
+
     this.searchInputEl.addEventListener("input", () => {
       this.searchQuery = this.searchInputEl.value;
       if (this.viewingTrash) {
@@ -713,12 +1225,12 @@ export class NotesView {
         this.renderFolders();
       }
       if (this.searchTimer) window.clearTimeout(this.searchTimer);
-      this.searchTimer = window.setTimeout(() => this.refreshNotes(), 180);
+      this.searchTimer = window.setTimeout(() => void this.refreshNotes(), 180);
     });
 
     this.root
       .querySelector("#btn-add-folder")!
-      .addEventListener("click", () => this.promptCreateFolder());
+      .addEventListener("click", () => void this.promptCreateFolder());
 
     // Trash controls
     this.trashToggleBtnEl.addEventListener("click", async () => {
@@ -836,10 +1348,11 @@ export class NotesView {
       if (document.visibilityState === "hidden") void this.flushPendingSave();
     });
 
-    // Popover registry so only one toolbar popover is open at a time
+    // Popover registry
     const headingMenu = this.root.querySelector<HTMLElement>("#menu-dd-heading")!;
     const fontMenu = this.root.querySelector<HTMLElement>("#menu-dd-font")!;
     const sizeMenu = this.root.querySelector<HTMLElement>("#menu-dd-size")!;
+    const caseMenu = this.root.querySelector<HTMLElement>("#menu-dd-case")!;
     const lhMenu = this.root.querySelector<HTMLElement>("#menu-dd-lineheight")!;
     const textPop = this.root.querySelector<HTMLElement>("#text-color-popover")!;
     const hlPop = this.root.querySelector<HTMLElement>("#highlight-color-popover")!;
@@ -850,11 +1363,13 @@ export class NotesView {
       headingMenu,
       fontMenu,
       sizeMenu,
+      caseMenu,
       lhMenu,
       textPop,
       hlPop,
       tablePop,
       exportMenu,
+      this.statsPopoverEl,
     ];
 
     const closeAllPopovers = (except?: HTMLElement) => {
@@ -870,15 +1385,44 @@ export class NotesView {
       menu.classList.toggle("hidden", !willOpen);
     };
 
+    // Detailed Statistics Popover
+    this.wordCountBtnEl.addEventListener("click", (e) => {
+      this.renderStatsPopover();
+      togglePopover(this.statsPopoverEl, e);
+    });
+    this.statsPopoverEl.addEventListener("click", (e) => e.stopPropagation());
+
     // Export dropdown
     this.root
       .querySelector("#btn-export-menu")!
       .addEventListener("click", (e) => togglePopover(exportMenu, e));
     exportMenu.addEventListener("click", (e) => {
-      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-export]");
-      if (!btn) return;
+      e.stopPropagation();
+      const quickBtn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-quick-export]");
+      if (quickBtn) {
+        exportMenu.classList.add("hidden");
+        void this.quickExportActiveNote(quickBtn.dataset.quickExport as ExportFormat);
+        return;
+      }
+      const saveBtn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-save-export]");
+      if (saveBtn) {
+        exportMenu.classList.add("hidden");
+        void this.saveAsExportActiveNote(saveBtn.dataset.saveExport as ExportFormat);
+        return;
+      }
+      const actBtn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-export-action]");
+      if (!actBtn) return;
       exportMenu.classList.add("hidden");
-      this.exportActiveNote(btn.dataset.export as "html" | "txt" | "print");
+      const act = actBtn.dataset.exportAction;
+      if (act === "print") {
+        window.print();
+      } else if (act === "open-folder") {
+        void api.openExportFolder().catch((err) => showStatusToast(String(err), "error"));
+      } else if (act === "batch") {
+        void this.openBatchExport();
+      } else if (act === "save-template") {
+        void this.saveActiveNoteAsTemplate();
+      }
     });
 
     // Custom Heading Style menu
@@ -914,7 +1458,23 @@ export class NotesView {
       fontMenu.classList.add("hidden");
     });
 
-    // Word-style Editable Font Size combobox
+    // Text Case menu
+    this.root
+      .querySelector("#btn-dd-case")!
+      .addEventListener("click", (e) => togglePopover(caseMenu, e));
+    caseMenu.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!this.editor || this.activeNote?.deletedAt) return;
+      const item = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-case-mode]");
+      if (!item) return;
+      const ok = applyTextCaseToSelection(this.editor, item.dataset.caseMode as TextCaseMode);
+      caseMenu.classList.add("hidden");
+      if (!ok) {
+        showStatusToast("Selecciona primero el texto al que quieres cambiar mayúsculas/minúsculas", "info");
+      }
+    });
+
+    // Editable Font Size combobox
     const applyFontSizePx = (px: number) => {
       if (!this.editor || this.activeNote?.deletedAt) return;
       const clamped = Math.min(200, Math.max(6, Math.round(px)));
@@ -976,7 +1536,7 @@ export class NotesView {
       applyFontSizePx(cur + 1);
     });
 
-    // Line Height menu
+    // Line Height & Paragraph Spacing menu
     this.root
       .querySelector("#btn-dd-lineheight")!
       .addEventListener("click", (e) => togglePopover(lhMenu, e));
@@ -986,9 +1546,25 @@ export class NotesView {
       const item = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-lh-val]");
       if (!item) return;
       const val = item.dataset.lhVal ?? "";
-      if (!val) this.editor.chain().focus().unsetLineHeight().run();
-      else this.editor.chain().focus().setLineHeight(val).run();
+      if (!val) {
+        this.editor.chain().focus().unsetLineHeight().unsetParagraphSpacing().run();
+      } else {
+        this.editor.chain().focus().setLineHeight(val).run();
+      }
       lhMenu.classList.add("hidden");
+    });
+
+    const psBeforeSel = this.root.querySelector<HTMLSelectElement>("#ps-before-select")!;
+    const psAfterSel = this.root.querySelector<HTMLSelectElement>("#ps-after-select")!;
+    psBeforeSel.addEventListener("change", () => {
+      if (!this.editor || this.activeNote?.deletedAt) return;
+      const raw = psBeforeSel.value;
+      this.editor.chain().focus().setSpaceBefore(raw === "" ? null : Number(raw)).run();
+    });
+    psAfterSel.addEventListener("change", () => {
+      if (!this.editor || this.activeNote?.deletedAt) return;
+      const raw = psAfterSel.value;
+      this.editor.chain().focus().setSpaceAfter(raw === "" ? null : Number(raw)).run();
     });
 
     // Color popovers
@@ -1038,7 +1614,7 @@ export class NotesView {
       hlPop.classList.add("hidden");
     });
 
-    // Word-style Table Picker (Hover + Drag + Custom Input)
+    // Word-style Table Picker
     const tpGrid = this.root.querySelector<HTMLElement>("#tp-grid")!;
     const tpDimLabel = this.root.querySelector<HTMLElement>("#tp-dim-label")!;
     const tpCustomInput = this.root.querySelector<HTMLInputElement>("#tp-custom-input")!;
@@ -1210,8 +1786,17 @@ export class NotesView {
         case "strike":
           chain.toggleStrike().run();
           break;
+        case "superscript":
+          chain.toggleSuperscript().run();
+          break;
+        case "subscript":
+          chain.toggleSubscript().run();
+          break;
         case "code":
           chain.toggleCode().run();
+          break;
+        case "codeBlock":
+          chain.toggleCodeBlock().run();
           break;
         case "bulletList":
           chain.toggleBulletList().run();
@@ -1242,7 +1827,7 @@ export class NotesView {
           void this.openLinkPrompt();
           break;
         case "clearFormat":
-          chain.unsetAllMarks().unsetLineHeight().clearNodes().run();
+          chain.unsetAllMarks().unsetLineHeight().unsetParagraphSpacing().clearNodes().run();
           break;
       }
     });
@@ -1261,7 +1846,10 @@ export class NotesView {
     // Link context bar
     this.root.querySelector("#btn-link-open")!.addEventListener("click", () => {
       const href = this.editor?.getAttributes("link").href as string | undefined;
-      if (href) {
+      if (!href) return;
+      if (href.startsWith("minerva-note://")) {
+        void this.openNoteById(href.slice("minerva-note://".length));
+      } else {
         void api.openExternalUrl(href).catch((err) => showStatusToast(String(err), "error"));
       }
     });
@@ -1333,6 +1921,48 @@ export class NotesView {
     ].join("");
   }
 
+  private collectAllTags(): string[] {
+    const counts = new Map<string, number>();
+    for (const n of this.allActiveNotesCache) {
+      for (const t of extractTagsFromText(`${n.title} ${n.contentPlain}`)) {
+        counts.set(t, (counts.get(t) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([tag]) => tag);
+  }
+
+  private renderTags(): void {
+    const tags = this.collectAllTags();
+    this.tagsSectionEl.classList.toggle("hidden", tags.length === 0 || this.viewingTrash);
+    this.root
+      .querySelector("#btn-clear-tag")!
+      .classList.toggle("hidden", !this.selectedTag);
+
+    if (tags.length === 0) {
+      this.tagListEl.innerHTML = "";
+      return;
+    }
+
+    this.tagListEl.innerHTML = tags
+      .slice(0, 14)
+      .map(
+        (t) =>
+          `<button type="button" class="tag-chip ${this.selectedTag === t ? "active" : ""}" data-tag-filter="${escapeHtml(t)}">#${escapeHtml(t)}</button>`
+      )
+      .join("");
+
+    this.tagListEl.querySelectorAll<HTMLButtonElement>("[data-tag-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tag = btn.dataset.tagFilter!;
+        this.selectedTag = this.selectedTag === tag ? null : tag;
+        this.renderTags();
+        this.renderNotesList();
+      });
+    });
+  }
+
   private async promptCreateFolder(): Promise<void> {
     const res = await folderDialog();
     if (!res) return;
@@ -1343,32 +1973,57 @@ export class NotesView {
   }
 
   private async refreshNotes(): Promise<void> {
-    const [activeList, trashedList] = await Promise.all([
-      api.listNotes(this.selectedFolderId, this.searchQuery || null),
+    const cleanQuery = this.searchQuery.trim();
+    const isTagSearch = cleanQuery.startsWith("#") && cleanQuery.length > 1;
+    const ftsParam = isTagSearch ? null : cleanQuery || null;
+
+    const [activeList, allActive, trashedList] = await Promise.all([
+      api.listNotes(this.selectedFolderId, ftsParam),
+      this.selectedFolderId || ftsParam ? api.listNotes(null, null) : Promise.resolve(null),
       api.listTrashedNotes(),
     ]);
-    this.notes = activeList;
+
+    this.notes = isTagSearch
+      ? activeList.filter((n) =>
+          extractTagsFromText(`${n.title} ${n.contentPlain}`).some((t) =>
+            t.includes(cleanQuery.slice(1).toLocaleLowerCase("es-ES"))
+          )
+        )
+      : activeList;
+    this.allActiveNotesCache = allActive ?? activeList;
     this.trashedNotes = trashedList;
+
     const badge = this.root.querySelector("#trash-count-badge");
     if (badge) badge.textContent = String(this.trashedNotes.length);
 
-    this.listHeadingEl.textContent = this.viewingTrash ? "Papelera" : "Notas";
+    this.listHeadingEl.textContent = this.viewingTrash
+      ? "Papelera"
+      : this.selectedTag
+        ? `Notas · #${this.selectedTag}`
+        : "Notas";
     this.emptyTrashBtnEl.classList.toggle(
       "hidden",
       !this.viewingTrash || this.trashedNotes.length === 0
     );
 
+    this.renderTags();
     this.renderNotesList();
-    this.onNotesChanged?.(this.notes);
+    this.callbacks.onNotesChanged?.(this.allActiveNotesCache);
   }
 
   private renderNotesList(): void {
-    const items = this.viewingTrash ? this.trashedNotes : this.notes;
+    let items = this.viewingTrash ? this.trashedNotes : this.notes;
+    if (!this.viewingTrash && this.selectedTag) {
+      items = items.filter((n) =>
+        extractTagsFromText(`${n.title} ${n.contentPlain}`).includes(this.selectedTag!)
+      );
+    }
+
     if (items.length === 0) {
       this.notesListEl.innerHTML = `<div class="list-empty">${
         this.viewingTrash
           ? "La papelera está vacía."
-          : `No hay notas ${this.searchQuery ? "que coincidan" : "en esta vista"}.`
+          : `No hay notas ${this.searchQuery || this.selectedTag ? "que coincidan" : "en esta vista"}.`
       }</div>`;
       return;
     }
@@ -1379,12 +2034,18 @@ export class NotesView {
         const active = this.activeNote?.id === n.id;
         const folder = n.folderId ? folderMap.get(n.folderId) : null;
         const snippet = (n.contentPlain || "Sin contenido").replace(/\s+/g, " ").slice(0, 88);
+        const noteTags = extractTagsFromText(`${n.title} ${n.contentPlain}`).slice(0, 3);
         return `
           <div class="note-card ${active ? "active" : ""} ${n.deletedAt ? "trashed-card" : ""}" data-note-id="${n.id}">
             <div class="note-card-top">
               <span class="note-card-title">${n.isPinned ? `<span class="pin-inline">${icons.pin(12)}</span>` : ""}${escapeHtml(n.title || "Sin título")}</span>
             </div>
             <p class="note-card-snippet">${escapeHtml(snippet)}</p>
+            ${
+              noteTags.length > 0
+                ? `<div class="note-card-tags">${noteTags.map((t) => `<span class="mini-hash-tag">#${escapeHtml(t)}</span>`).join("")}</div>`
+                : ""
+            }
             <div class="note-card-meta">
               ${folder ? `<span class="mini-tag"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(folder.name)}</span>` : "<span></span>"}
               <span class="note-date">${escapeHtml(formatRelativeDateEs(n.deletedAt ?? n.updatedAt))}</span>
@@ -1403,6 +2064,9 @@ export class NotesView {
 
   private async selectNote(id: string): Promise<void> {
     await this.flushPendingSave();
+    this.disarmFormatPainter();
+    this.bubbleMenu?.hide();
+    this.triggerMenus?.hide();
 
     const note = await api.getNote(id);
     if (!note) return;
@@ -1425,17 +2089,17 @@ export class NotesView {
     this.editor?.commands.setContent(note.contentHtml || "<p></p>", false);
     this.isHydrating = false;
 
-    // Subtle paper enter transition when switching notes
-    const paper = this.root.querySelector<HTMLElement>("#editor-paper");
-    if (paper) {
-      paper.classList.remove("paper-enter");
-      void paper.offsetWidth;
-      paper.classList.add("paper-enter");
-    }
+    this.syncSpellcheckDom();
+
+    // Subtle paper enter transition
+    this.editorPaperEl.classList.remove("paper-enter");
+    void this.editorPaperEl.offsetWidth;
+    this.editorPaperEl.classList.add("paper-enter");
 
     this.saveStatusEl.textContent = isTrashed ? "En papelera" : "Guardado";
     this.updateEditorVisibility();
     this.updateWordCount();
+    this.refreshOutline();
     this.syncToolbarState();
     this.renderNotesList();
   }
@@ -1474,7 +2138,86 @@ export class NotesView {
     });
     this.activeNote = updated;
     this.saveStatusEl.textContent = "Guardado";
+    await this.maybeCreateAutoSnapshot(updated);
     await this.refreshNotes();
+  }
+
+  private async maybeCreateAutoSnapshot(note: Note): Promise<void> {
+    const now = Date.now();
+    const words = note.contentPlain ? note.contentPlain.split(/\s+/).filter(Boolean).length : 0;
+    const lastTime = this.lastSnapshotTimeByNote.get(note.id) ?? 0;
+    const lastWords = this.lastSnapshotWordsByNote.get(note.id) ?? -1;
+
+    const elapsedMs = now - lastTime;
+    const wordDelta = lastWords < 0 ? words : Math.abs(words - lastWords);
+    const shouldSnap =
+      (lastTime === 0 && words >= 8) ||
+      (elapsedMs >= 180_000 && words >= 4) ||
+      (elapsedMs >= 45_000 && wordDelta >= 35);
+
+    if (shouldSnap) {
+      this.lastSnapshotTimeByNote.set(note.id, now);
+      this.lastSnapshotWordsByNote.set(note.id, words);
+      try {
+        await api.createNoteSnapshot(note.id, "auto");
+      } catch {
+        // non-blocking
+      }
+    }
+  }
+
+  private refreshOutline(): void {
+    if (!this.editor) return;
+    const headings = extractDocumentOutline(this.editor);
+    if (headings.length === 0) {
+      this.outlineListEl.innerHTML = `<div class="outline-empty">Añade encabezados (Título 1, 2 o 3) para generar el índice automático de la nota.</div>`;
+      return;
+    }
+    this.outlineListEl.innerHTML = headings
+      .map(
+        (h) => `
+          <button type="button" class="outline-item outline-lvl-${h.level}" data-outline-pos="${h.pos}" data-outline-idx="${h.index}" title="${escapeHtml(h.text)}">
+            ${escapeHtml(h.text)}
+          </button>`
+      )
+      .join("");
+
+    this.outlineListEl.querySelectorAll<HTMLButtonElement>("[data-outline-pos]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this.editor) return;
+        const pos = Number(btn.dataset.outlinePos);
+        const dom = this.editor.view.nodeDOM(pos) as HTMLElement | null;
+        if (dom && typeof dom.scrollIntoView === "function") {
+          dom.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        this.editor.chain().focus().setTextSelection(pos + 1).run();
+        this.outlineListEl
+          .querySelectorAll(".outline-item")
+          .forEach((el) => el.classList.toggle("active", el === btn));
+      });
+    });
+
+    this.highlightVisibleOutlineItem();
+  }
+
+  private highlightVisibleOutlineItem(): void {
+    if (!this.editor) return;
+    const scrollTop = this.editorScrollWrapEl.getBoundingClientRect().top + 48;
+    const headingEls = Array.from(
+      this.editorPaperEl.querySelectorAll<HTMLElement>("h1, h2, h3")
+    );
+    if (headingEls.length === 0) return;
+
+    let activeIdx = 0;
+    headingEls.forEach((el, i) => {
+      if (el.getBoundingClientRect().top <= scrollTop) {
+        activeIdx = i;
+      }
+    });
+
+    this.outlineListEl.querySelectorAll<HTMLElement>(".outline-item").forEach((item, i) => {
+      item.classList.toggle("active", i === activeIdx);
+    });
   }
 
   private syncToolbarState(): void {
@@ -1489,7 +2232,10 @@ export class NotesView {
     setActive('[data-cmd="italic"]', ed.isActive("italic"));
     setActive('[data-cmd="underline"]', ed.isActive("underline"));
     setActive('[data-cmd="strike"]', ed.isActive("strike"));
+    setActive('[data-cmd="superscript"]', ed.isActive("superscript"));
+    setActive('[data-cmd="subscript"]', ed.isActive("subscript"));
     setActive('[data-cmd="code"]', ed.isActive("code"));
+    setActive('[data-cmd="codeBlock"]', ed.isActive("codeBlock"));
     setActive('[data-cmd="bulletList"]', ed.isActive("bulletList"));
     setActive('[data-cmd="orderedList"]', ed.isActive("orderedList"));
     setActive('[data-cmd="taskList"]', ed.isActive("taskList"));
@@ -1507,7 +2253,10 @@ export class NotesView {
     const inLink = ed.isActive("link") && !this.activeNote?.deletedAt;
     this.linkBarEl.classList.toggle("hidden", !inLink);
     if (inLink) {
-      this.linkBarUrlEl.textContent = (ed.getAttributes("link").href as string) || "";
+      const href = (ed.getAttributes("link").href as string) || "";
+      this.linkBarUrlEl.textContent = href.startsWith("minerva-note://")
+        ? "Enlace interno a nota de Minerva"
+        : href;
     }
 
     setActive('[data-align="left"]', ed.isActive({ textAlign: "left" }));
@@ -1515,7 +2264,7 @@ export class NotesView {
     setActive('[data-align="right"]', ed.isActive({ textAlign: "right" }));
     setActive('[data-align="justify"]', ed.isActive({ textAlign: "justify" }));
 
-    // Sync custom heading dropdown
+    // Heading dropdown
     let activeHeading = "p";
     if (ed.isActive("heading", { level: 1 })) activeHeading = "h1";
     else if (ed.isActive("heading", { level: 2 })) activeHeading = "h2";
@@ -1526,7 +2275,7 @@ export class NotesView {
       .querySelectorAll<HTMLElement>("#menu-dd-heading [data-heading-val]")
       .forEach((el) => el.classList.toggle("selected", el.dataset.headingVal === activeHeading));
 
-    // Sync custom font family dropdown
+    // Font family dropdown
     const textAttrs = ed.getAttributes("textStyle");
     const activeFontVal = (textAttrs.fontFamily as string) || "";
     const matchedFont = FONT_FAMILIES.find(
@@ -1543,7 +2292,7 @@ export class NotesView {
         )
       );
 
-    // Sync editable Font Size combobox (don't overwrite while user is typing in it)
+    // Font size combobox
     const activeSize = (textAttrs.fontSize as string) || "";
     if (document.activeElement !== this.fontSizeInputEl) {
       this.fontSizeInputEl.value = activeSize ? activeSize.replace(/px$/i, "") : "15";
@@ -1552,18 +2301,36 @@ export class NotesView {
       .querySelectorAll<HTMLElement>("#menu-dd-size [data-size-val]")
       .forEach((el) => el.classList.toggle("selected", (el.dataset.sizeVal || "") === activeSize));
 
-    // Sync Line Height menu
+    // Line height & paragraph spacing
     const blockAttrs = ed.isActive("heading")
       ? ed.getAttributes("heading")
       : ed.getAttributes("paragraph");
     const activeLh = (blockAttrs.lineHeight as string) || "";
     this.lineHeightLabelEl.textContent = activeLh ? activeLh.replace(".", ",") : "";
-    setActive("#btn-dd-lineheight", Boolean(activeLh));
+    setActive(
+      "#btn-dd-lineheight",
+      Boolean(activeLh || blockAttrs.spaceBefore !== null || blockAttrs.spaceAfter !== null)
+    );
     this.toolbarEl
       .querySelectorAll<HTMLElement>("#menu-dd-lineheight [data-lh-val]")
       .forEach((el) => el.classList.toggle("selected", (el.dataset.lhVal || "") === activeLh));
 
-    // Sync color indicators
+    const psBefore = this.root.querySelector<HTMLSelectElement>("#ps-before-select");
+    const psAfter = this.root.querySelector<HTMLSelectElement>("#ps-after-select");
+    if (psBefore && document.activeElement !== psBefore) {
+      psBefore.value =
+        blockAttrs.spaceBefore !== null && blockAttrs.spaceBefore !== undefined
+          ? String(blockAttrs.spaceBefore)
+          : "";
+    }
+    if (psAfter && document.activeElement !== psAfter) {
+      psAfter.value =
+        blockAttrs.spaceAfter !== null && blockAttrs.spaceAfter !== undefined
+          ? String(blockAttrs.spaceAfter)
+          : "";
+    }
+
+    // Color indicators
     const textColorBar = this.toolbarEl.querySelector<HTMLElement>("#text-color-bar");
     if (textColorBar) {
       textColorBar.style.background = textAttrs.color || "var(--text-primary)";
@@ -1578,10 +2345,31 @@ export class NotesView {
 
   private updateWordCount(): void {
     if (!this.editor) return;
-    const text = this.editor.getText({ blockSeparator: " " }).trim();
-    const words = text ? text.split(/\s+/).length : 0;
-    const chars = text.length;
-    this.wordCountEl.textContent = `${words} ${words === 1 ? "palabra" : "palabras"} · ${chars} caracteres`;
+    const stats = computeDocumentStats(this.editor);
+    this.wordCountBtnEl.textContent =
+      stats.selectionWords > 0
+        ? `${stats.selectionWords}/${stats.words} palabras · ~${stats.readingTimeLabel}`
+        : `${stats.words} ${stats.words === 1 ? "palabra" : "palabras"} · ${stats.charsWithSpaces} caracteres`;
+  }
+
+  private renderStatsPopover(): void {
+    if (!this.editor) return;
+    const s = computeDocumentStats(this.editor);
+    this.statsPopoverEl.innerHTML = `
+      <div class="dd-menu-title">Estadísticas del documento</div>
+      <div class="stats-grid">
+        <span>Palabras</span><strong>${s.words}</strong>
+        <span>Caracteres (con espacios)</span><strong>${s.charsWithSpaces}</strong>
+        <span>Caracteres (sin espacios)</span><strong>${s.charsWithoutSpaces}</strong>
+        <span>Párrafos</span><strong>${s.paragraphs}</strong>
+        <span>Tiempo de lectura</span><strong>${escapeHtml(s.readingTimeLabel)}</strong>
+        ${
+          s.selectionChars > 0
+            ? `<span>Selección actual</span><strong>${s.selectionWords} pal · ${s.selectionChars} car</strong>`
+            : ""
+        }
+      </div>
+    `;
   }
 
   private toggleFindBar(forceOpen = false): void {
@@ -1677,28 +2465,67 @@ export class NotesView {
     }
   }
 
-  private exportActiveNote(format: "html" | "txt" | "print"): void {
+  private async saveActiveNoteAsTemplate(): Promise<void> {
     if (!this.activeNote || !this.editor) return;
-    if (format === "print") {
-      window.print();
-      return;
+    const res = await saveTemplateDialog(this.activeNote.title || "Mi plantilla");
+    if (!res) return;
+    try {
+      await api.createTemplate({
+        name: res.name,
+        description: res.description,
+        category: res.category,
+        contentHtml: this.editor.getHTML(),
+      });
+      showStatusToast(`Plantilla "${res.name}" guardada`, "success");
+    } catch (err) {
+      showStatusToast(`Error guardando plantilla: ${err}`, "error");
     }
-    const safeName = (this.activeNote.title || "nota").replace(/[\\/:*?"<>|]/g, "_");
-    const content =
-      format === "html"
-        ? `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${escapeHtml(this.activeNote.title)}</title><style>body{font-family:system-ui,sans-serif;max-width:780px;margin:40px auto;line-height:1.65;color:#0f172a;padding:0 20px;}table{border-collapse:collapse;width:100%;margin:14px 0;}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;}th{background:#f8fafc;}img{max-width:100%;height:auto;border-radius:8px;}</style></head><body><h1>${escapeHtml(this.activeNote.title)}</h1>${this.editor.getHTML()}</body></html>`
-        : `${this.activeNote.title}\n${"=".repeat(this.activeNote.title.length)}\n\n${this.editor.getText()}`;
+  }
 
-    const blob = new Blob([content], {
-      type: format === "html" ? "text/html;charset=utf-8" : "text/plain;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${safeName}.${format}`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showStatusToast(`Nota exportada como .${format}`, "success");
+  public async quickExportActiveNote(format: ExportFormat): Promise<void> {
+    if (!this.activeNote || !this.editor) return;
+    await this.flushPendingSave();
+    try {
+      if (format === "pdf") {
+        showStatusToast("Generando PDF...", "info");
+      }
+      const result = await api.quickExportNote({
+        title: this.activeNote.title || "Sin título",
+        html: this.editor.getHTML(),
+        prosemirrorJson: this.editor.getJSON(),
+        format,
+      });
+      showExportSuccessToast(result, "Exportación rápida");
+    } catch (err) {
+      showStatusToast(`Error exportando a .${format}: ${err}`, "error");
+    }
+  }
+
+  private async saveAsExportActiveNote(format: ExportFormat): Promise<void> {
+    if (!this.activeNote || !this.editor) return;
+    await this.flushPendingSave();
+    try {
+      const defaultDir = await api.getExportDir();
+      const targetPath = await api.pickSaveExportPath(
+        defaultDir,
+        this.activeNote.title || "Nota",
+        format
+      );
+      if (!targetPath) return;
+      if (format === "pdf") {
+        showStatusToast("Generando PDF...", "info");
+      }
+      const result = await api.exportNoteToPath({
+        title: this.activeNote.title || "Sin título",
+        html: this.editor.getHTML(),
+        prosemirrorJson: this.editor.getJSON(),
+        format,
+        targetPath,
+      });
+      showExportSuccessToast(result, "Guardado");
+    } catch (err) {
+      showStatusToast(`Error guardando .${format}: ${err}`, "error");
+    }
   }
 }
 
