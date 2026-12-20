@@ -7,6 +7,7 @@ import {
 } from "../types";
 import { escapeHtml, pad2, toDateKey } from "../utils/date";
 import { confirmDialog, showStatusToast } from "../utils/dialogs";
+import { icons } from "../utils/icons";
 
 export interface EventModalDefaults {
   date?: Date;
@@ -25,6 +26,8 @@ export class EventModal {
   private editingEvent: ReminderEvent | null = null;
   private selectedColor = CATEGORY_PRESETS[0].color;
   private selectedCategory = CATEGORY_PRESETS[0].name;
+  private isDirty = false;
+  private onKeyBound: (e: KeyboardEvent) => void;
 
   constructor(
     onSaved: () => Promise<void>,
@@ -38,13 +41,22 @@ export class EventModal {
     this.overlay.className = "modal-overlay hidden";
     document.body.appendChild(this.overlay);
 
+    this.onKeyBound = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !this.overlay.classList.contains("hidden")) {
+        e.preventDefault();
+        void this.requestClose();
+      }
+    };
+    document.addEventListener("keydown", this.onKeyBound);
+
     this.overlay.addEventListener("click", (e) => {
-      if (e.target === this.overlay) this.close();
+      if (e.target === this.overlay) void this.requestClose();
     });
   }
 
   public open(defaults: EventModalDefaults, notes: Note[]): void {
     this.editingEvent = defaults.event ?? null;
+    this.isDirty = false;
     const ev = this.editingEvent;
 
     let dateStr: string;
@@ -81,7 +93,7 @@ export class EventModal {
       <div class="modal-card" role="dialog" aria-modal="true">
         <div class="modal-header">
           <h3>${ev ? "Editar recordatorio" : "Nuevo recordatorio"}</h3>
-          <button class="icon-btn-xs" id="ev-close-btn" title="Cerrar">✕</button>
+          <button class="icon-btn-xs" id="ev-close-btn" title="Cerrar (Esc)">${icons.close(15)}</button>
         </div>
         <form id="ev-form" class="modal-body">
           <div class="form-field">
@@ -102,6 +114,7 @@ export class EventModal {
               <input id="ev-end-time" type="time" value="${endTimeStr}" ${allDay ? "disabled" : ""} />
             </div>
           </div>
+          <div id="ev-time-error" class="inline-field-error hidden">La hora de fin debe ser posterior a la hora de inicio.</div>
 
           <div class="allday-row">
             <label class="checkbox-inline">
@@ -196,23 +209,50 @@ export class EventModal {
     this.overlay.classList.remove("hidden");
 
     const titleInput = this.overlay.querySelector<HTMLInputElement>("#ev-title")!;
+    const formEl = this.overlay.querySelector<HTMLFormElement>("#ev-form")!;
     titleInput.focus();
 
-    this.overlay.querySelector("#ev-close-btn")!.addEventListener("click", () => this.close());
-    this.overlay.querySelector("#ev-cancel-btn")!.addEventListener("click", () => this.close());
+    formEl.addEventListener("input", () => {
+      this.isDirty = true;
+    });
+    formEl.addEventListener("change", () => {
+      this.isDirty = true;
+    });
+
+    this.overlay.querySelector("#ev-close-btn")!.addEventListener("click", () => void this.requestClose());
+    this.overlay.querySelector("#ev-cancel-btn")!.addEventListener("click", () => void this.requestClose());
 
     const allDayCheck = this.overlay.querySelector<HTMLInputElement>("#ev-all-day")!;
     const allDayHint = this.overlay.querySelector<HTMLElement>("#ev-allday-hint")!;
     const startTimeEl = this.overlay.querySelector<HTMLInputElement>("#ev-start-time")!;
     const endTimeEl = this.overlay.querySelector<HTMLInputElement>("#ev-end-time")!;
+    const timeErrorEl = this.overlay.querySelector<HTMLElement>("#ev-time-error")!;
+
+    const validateTimes = (): boolean => {
+      if (allDayCheck.checked) {
+        timeErrorEl.classList.add("hidden");
+        return true;
+      }
+      const s = startTimeEl.value || "09:00";
+      const e = endTimeEl.value || "10:00";
+      const valid = e > s;
+      timeErrorEl.classList.toggle("hidden", valid);
+      return valid;
+    };
+
+    startTimeEl.addEventListener("input", () => validateTimes());
+    endTimeEl.addEventListener("input", () => validateTimes());
+
     allDayCheck.addEventListener("change", () => {
       startTimeEl.disabled = allDayCheck.checked;
       endTimeEl.disabled = allDayCheck.checked;
       allDayHint.classList.toggle("hidden", !allDayCheck.checked);
+      validateTimes();
     });
 
     this.overlay.querySelectorAll<HTMLButtonElement>(".cat-swatch").forEach((btn) => {
       btn.addEventListener("click", () => {
+        this.isDirty = true;
         this.selectedColor = btn.dataset.color!;
         this.selectedCategory = btn.dataset.cat!;
         this.overlay.querySelectorAll(".cat-swatch").forEach((b) => b.classList.remove("active"));
@@ -327,15 +367,15 @@ export class EventModal {
       e.preventDefault();
       const title = titleInput.value.trim();
       if (!title) return;
+      if (!validateTimes()) {
+        endTimeEl.focus();
+        return;
+      }
 
       const dateVal = this.overlay.querySelector<HTMLInputElement>("#ev-date")!.value;
       const isAllDay = allDayCheck.checked;
       const sTime = isAllDay ? "00:00" : startTimeEl.value || "09:00";
-      let eTime = isAllDay ? "23:59" : endTimeEl.value || "10:00";
-      if (!isAllDay && eTime <= sTime) {
-        const [h, m] = sTime.split(":").map(Number);
-        eTime = `${pad2(Math.min(23, h + 1))}:${pad2(m)}`;
-      }
+      const eTime = isAllDay ? "23:59" : endTimeEl.value || "10:00";
 
       const startAt = `${dateVal}T${sTime}:00`;
       const endAt = `${dateVal}T${eTime}:00`;
@@ -391,8 +431,23 @@ export class EventModal {
     });
   }
 
+  private async requestClose(): Promise<void> {
+    if (this.isDirty) {
+      const ok = await confirmDialog({
+        title: "Descartar cambios",
+        message: "Tienes cambios sin guardar en este recordatorio. ¿Deseas cerrar sin guardar?",
+        confirmText: "Descartar",
+        cancelText: "Seguir editando",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    this.close();
+  }
+
   public close(): void {
     this.overlay.classList.add("hidden");
     this.editingEvent = null;
+    this.isDirty = false;
   }
 }

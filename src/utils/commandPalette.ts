@@ -31,6 +31,7 @@ export interface CommandPaletteSources {
   onOpenHistory?: () => void;
   onQuickExportDocx?: () => void;
   onQuickExportPdf?: () => void;
+  onOpenHelp?: () => void;
 }
 
 export class CommandPalette {
@@ -132,7 +133,7 @@ export class CommandPalette {
       {
         id: "act-new-note",
         group: "Acciones",
-        icon: "📝",
+        icon: icons.plus(15),
         title: "Crear nueva nota",
         subtitle: "Abrir una nota en blanco (Ctrl+N)",
         keywords: "nueva nota crear escribir documento",
@@ -141,7 +142,7 @@ export class CommandPalette {
       {
         id: "act-new-event",
         group: "Acciones",
-        icon: "📅",
+        icon: icons.calendarPlus(15),
         title: "Crear nuevo recordatorio",
         subtitle: "Agendar fecha, hora y alerta",
         keywords: "nuevo recordatorio evento calendario alarma cita",
@@ -150,7 +151,7 @@ export class CommandPalette {
       {
         id: "act-go-notes",
         group: "Acciones",
-        icon: "📂",
+        icon: icons.notes(15),
         title: "Ir a Notas",
         subtitle: "Cambiar al módulo de notas (Ctrl+1)",
         keywords: "notas editor documentos",
@@ -159,7 +160,7 @@ export class CommandPalette {
       {
         id: "act-go-cal",
         group: "Acciones",
-        icon: "🗓",
+        icon: icons.calendar(15),
         title: "Ir a Calendario / Agenda",
         subtitle: "Cambiar al calendario (Ctrl+2)",
         keywords: "calendario agenda recordatorios",
@@ -168,7 +169,7 @@ export class CommandPalette {
       {
         id: "act-toggle-sidebar",
         group: "Acciones",
-        icon: "◧",
+        icon: icons.panelLeft(15),
         title: "Ocultar / mostrar panel lateral",
         subtitle: "Ampliar espacio para notas o calendario (Ctrl+\\)",
         keywords: "ocultar mostrar panel lateral sidebar menu espacio",
@@ -177,7 +178,7 @@ export class CommandPalette {
       {
         id: "act-focus-mode",
         group: "Acciones",
-        icon: "⛶",
+        icon: icons.maximizeFocus(15),
         title: "Modo enfoque (ocultar todos los menús)",
         subtitle: "Oculta la barra de navegación y el panel lateral (Ctrl+Shift+\\)",
         keywords: "enfoque focus zen pantalla completa ocultar menus barra lateral",
@@ -186,7 +187,7 @@ export class CommandPalette {
       {
         id: "act-theme",
         group: "Acciones",
-        icon: "🌓",
+        icon: icons.sunMoon(15),
         title: "Alternar tema claro / oscuro",
         subtitle: "Cambiar apariencia de la interfaz",
         keywords: "tema oscuro claro dark light",
@@ -195,7 +196,7 @@ export class CommandPalette {
       {
         id: "act-settings",
         group: "Acciones",
-        icon: "⚙",
+        icon: icons.settings(15),
         title: "Preferencias, exportaciones y respaldos",
         subtitle: "Abrir configuración de Minerva",
         keywords: "preferencias ajustes configuracion backup respaldo autostart windows exportar",
@@ -204,7 +205,7 @@ export class CommandPalette {
       {
         id: "act-templates",
         group: "Acciones",
-        icon: "📋",
+        icon: icons.templates(15),
         title: "Crear nota desde plantilla",
         subtitle: "Minuta, Cornell, Tareas semanales, Técnico o propias",
         keywords: "plantillas templates minuta cornell tecnica",
@@ -213,7 +214,7 @@ export class CommandPalette {
       {
         id: "act-import",
         group: "Acciones",
-        icon: "📥",
+        icon: icons.upload(15),
         title: "Importar documento (.md, .txt, .html, .docx)",
         subtitle: "Convertir un archivo externo en una nota de Minerva",
         keywords: "importar abrir docx markdown html txt",
@@ -222,25 +223,25 @@ export class CommandPalette {
       {
         id: "act-outline",
         group: "Acciones",
-        icon: "📑",
+        icon: icons.outline(15),
         title: "Mostrar / ocultar esquema del documento",
-        subtitle: "Índice navegable de encabezados de la nota actual",
+        subtitle: "Índice navegable de encabezados (Ctrl+Shift+O)",
         keywords: "esquema outline indice titulos navegacion",
         run: () => this.sources.onToggleOutline?.(),
       },
       {
         id: "act-history",
         group: "Acciones",
-        icon: "🕘",
+        icon: icons.history(15),
         title: "Historial de versiones de la nota",
-        subtitle: "Previsualizar y restaurar instantáneas anteriores",
+        subtitle: "Previsualizar y restaurar instantáneas (Ctrl+Shift+H)",
         keywords: "historial versiones snapshots restaurar copias",
         run: () => this.sources.onOpenHistory?.(),
       },
       {
         id: "act-export-docx",
         group: "Acciones",
-        icon: "📤",
+        icon: icons.download(15),
         title: "Exportación rápida a Word (.docx)",
         subtitle: "Guardar nota actual en Documentos\\Minerva",
         keywords: "exportar word docx rapido documentos",
@@ -249,18 +250,27 @@ export class CommandPalette {
       {
         id: "act-export-pdf",
         group: "Acciones",
-        icon: "📄",
+        icon: icons.download(15),
         title: "Exportación rápida a PDF (.pdf)",
         subtitle: "Guardar PDF directo en Documentos\\Minerva",
         keywords: "exportar pdf rapido documentos",
         run: () => this.sources.onQuickExportPdf?.(),
+      },
+      {
+        id: "act-help",
+        group: "Acciones",
+        icon: icons.helpCircle(15),
+        title: "Guía rápida y atajos de teclado",
+        subtitle: "Ver lista de atajos y comandos rápidos (F1)",
+        keywords: "ayuda atajos shortcuts guia manual f1",
+        run: () => this.sources.onOpenHelp?.(),
       },
     ];
 
     const notes: PaletteItem[] = this.sources.getNotes().map((n) => ({
       id: `note-${n.id}`,
       group: "Notas",
-      icon: n.isPinned ? "📌" : "📄",
+      icon: n.isPinned ? icons.pin(14) : icons.fileText(14),
       title: n.title || "Sin título",
       subtitle: `${formatRelativeDateEs(n.updatedAt)} · ${(n.contentPlain || "Vacía").slice(0, 60)}`,
       keywords: `${n.title} ${n.contentPlain}`.toLowerCase(),
@@ -270,7 +280,7 @@ export class CommandPalette {
     const events: PaletteItem[] = this.sources.getEvents().map((ev) => ({
       id: `ev-${ev.id}`,
       group: "Recordatorios",
-      icon: ev.status === "COMPLETED" ? "✅" : "🔔",
+      icon: ev.status === "COMPLETED" ? icons.checkCircle(14) : icons.bell(14),
       title: ev.title,
       subtitle: `${ev.startAt.slice(0, 10)} · ${ev.allDay ? "Todo el día" : formatTimeHM(ev.startAt)} · ${ev.category}`,
       keywords: `${ev.title} ${ev.description} ${ev.category} ${ev.startAt}`.toLowerCase(),

@@ -34,6 +34,16 @@ pub fn create_folder(
 }
 
 #[tauri::command]
+pub fn update_folder(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    color: String,
+) -> Result<Folder, String> {
+    state.db.update_folder(&id, name, color)
+}
+
+#[tauri::command]
 pub fn delete_folder(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.db.delete_folder(&id)
 }

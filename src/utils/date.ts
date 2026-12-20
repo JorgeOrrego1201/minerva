@@ -229,3 +229,14 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
+
+export function formatHumanDateTimeEs(iso: string): string {
+  const dt = parseLocalIso(iso);
+  if (Number.isNaN(dt.getTime())) return iso.replace("T", " ");
+  const day = dt.getDate();
+  const mon = MONTHS_SHORT_ES[dt.getMonth()];
+  const year = dt.getFullYear();
+  const hm = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  const nowYear = new Date().getFullYear();
+  return year === nowYear ? `${day} ${mon}, ${hm}` : `${day} ${mon} ${year}, ${hm}`;
+}

@@ -282,8 +282,8 @@ impl Database {
             let _trabajo = self.create_folder("Trabajo".into(), "#059669".into())?;
             let _ideas = self.create_folder("Ideas".into(), "#D97706".into())?;
 
-            let welcome_html = r#"<h1>Bienvenido a Minerva</h1><p>Tu espacio minimalista y ligero para <strong>escribir notas con formato profesional</strong> y <em>organizar recordatorios</em> con calendario y alertas nativas.</p><h2>Qué puedes hacer en Notas</h2><ul><li><p>Aplicar <strong>negrita</strong>, <em>cursiva</em>, <u>subrayado</u>, <s>tachado</s>, colores, resaltado e <strong>interlineado personalizado</strong>.</p></li><li><p>Elegir tipo de fuente, tamaños personalizados, encabezados, tablas dinámicas, enlaces e imágenes pegadas.</p></li><li><p>Crear listas con viñetas, listas numeradas y listas de tareas interactivas:</p></li></ul><ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Instalar Minerva con motor nativo Rust</p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Crear mi primer recordatorio en la pestaña Agenda</p></div></li></ul>"#.to_string();
-            let welcome_plain = "Bienvenido a Minerva. Tu espacio minimalista y ligero para escribir notas con formato profesional y organizar recordatorios con calendario y alertas nativas.".to_string();
+            let welcome_html = r#"<h1>Bienvenido a Minerva</h1><p>Tu espacio minimalista y ligero para <strong>escribir notas con formato profesional</strong> y <em>organizar recordatorios</em> con calendario y alertas nativas.</p><h2>Novedades que puedes probar ahora</h2><ul><li><p>Escribe <code>/</code> en una línea vacía para insertar encabezados, listas, tablas, citas o bloques de código con resaltado.</p></li><li><p>Organiza con carpetas, usa <code>#etiquetas</code> (como #guia) y conecta ideas con enlaces internos <code>[[Nota]]</code>.</p></li><li><p>Exporta tus notas a <strong>Word (.docx)</strong>, <strong>LibreOffice (.odt)</strong>, <strong>PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong> o <strong>TXT</strong> directamente a <code>Documentos\Minerva</code>, o importa documentos existentes.</p></li><li><p>Crea notas desde <strong>Plantillas</strong>, consulta el <strong>Esquema</strong> o recupera cambios anteriores en el <strong>Historial de versiones</strong>.</p></li></ul><ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Instalar Minerva con motor nativo Rust</p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Haz clic en el icono de calendario a la derecha para agendar esta tarea</p></div></li></ul><p>Pulsa <code>F1</code> en cualquier momento para ver todos los atajos de teclado.</p>"#.to_string();
+            let welcome_plain = "Bienvenido a Minerva. Tu espacio minimalista y ligero para escribir notas con formato profesional y organizar recordatorios con calendario y alertas nativas. #guia".to_string();
 
             let note = self.create_note(CreateNoteInput {
                 folder_id: Some(personal.id),
@@ -369,6 +369,37 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(folder)
+    }
+
+    pub fn update_folder(&self, id: &str, name: String, color: String) -> Result<Folder, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("El nombre de la carpeta no puede estar vacío".into());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let affected = conn
+            .execute(
+                "UPDATE folders SET name = ?1, color = ?2 WHERE id = ?3",
+                params![trimmed, color, id],
+            )
+            .map_err(|e| e.to_string())?;
+        if affected == 0 {
+            return Err("La carpeta no existe".into());
+        }
+        conn.query_row(
+            "SELECT id, name, color, sort_order, created_at FROM folders WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(Folder {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            },
+        )
+        .map_err(|e| e.to_string())
     }
 
     pub fn delete_folder(&self, id: &str) -> Result<(), String> {
@@ -1562,6 +1593,11 @@ mod tests {
     fn test_notes_crud_fts_and_trash_lifecycle() {
         let db = Database::open_in_memory().unwrap();
         let folder = db.create_folder("Trabajo".into(), "#059669".into()).unwrap();
+        let renamed = db
+            .update_folder(&folder.id, "Proyectos".into(), "#2563EB".into())
+            .unwrap();
+        assert_eq!(renamed.name, "Proyectos");
+        assert_eq!(renamed.color, "#2563EB");
 
         let note = db
             .create_note(CreateNoteInput {

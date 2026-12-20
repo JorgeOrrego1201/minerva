@@ -70,6 +70,17 @@ export const api = {
     return invoke<Folder>("create_folder", { name, color });
   },
 
+  async updateFolder(id: string, name: string, color: string): Promise<Folder> {
+    if (!isTauri()) {
+      const f = mockStore.folders.find((x) => x.id === id);
+      if (!f) throw new Error("Carpeta no encontrada");
+      f.name = name;
+      f.color = color;
+      return f;
+    }
+    return invoke<Folder>("update_folder", { id, name, color });
+  },
+
   async deleteFolder(id: string): Promise<void> {
     if (!isTauri()) {
       mockStore.folders = mockStore.folders.filter((f) => f.id !== id);

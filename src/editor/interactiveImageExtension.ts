@@ -1,4 +1,5 @@
 import Image from "@tiptap/extension-image";
+import { icons } from "../utils/icons";
 
 export const InteractiveImage = Image.extend({
   name: "image",
@@ -68,6 +69,8 @@ export const InteractiveImage = Image.extend({
         <span class="img-tb-sep"></span>
         <button type="button" class="img-tb-btn" data-img-size="reset" title="Tamaño automático">Auto</button>
         <button type="button" class="img-tb-btn" data-img-caption title="Añadir / editar pie de imagen">Pie</button>
+        <span class="img-tb-sep"></span>
+        <button type="button" class="img-tb-btn img-tb-danger" data-img-delete title="Eliminar imagen">${icons.trash(12)}</button>
       `;
 
       const handle = document.createElement("div");
@@ -141,6 +144,14 @@ export const InteractiveImage = Image.extend({
           captionInput.classList.remove("hidden");
           captionInput.focus();
           captionInput.select();
+        } else if ("imgDelete" in btn.dataset) {
+          const pos = typeof getPos === "function" ? getPos() : null;
+          if (pos !== null && pos !== undefined) {
+            editor.view.dispatch(
+              editor.state.tr.delete(pos, pos + currentNode.nodeSize)
+            );
+            editor.commands.focus();
+          }
         }
       });
 

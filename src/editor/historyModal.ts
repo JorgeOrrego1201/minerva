@@ -1,6 +1,6 @@
 import { api } from "../api";
 import type { Note, NoteSnapshot } from "../types";
-import { escapeHtml, formatRelativeDateEs } from "../utils/date";
+import { escapeHtml, formatHumanDateTimeEs, formatRelativeDateEs } from "../utils/date";
 import { confirmDialog, showStatusToast } from "../utils/dialogs";
 import { icons } from "../utils/icons";
 
@@ -51,7 +51,7 @@ export async function openVersionHistoryModal(
                       (s) => `
                         <button type="button" class="vh-item ${s.id === selected?.id ? "active" : ""}" data-snap-id="${s.id}">
                           <div class="vh-item-top">
-                            <span class="vh-date">${escapeHtml(s.createdAt.replace("T", " "))}</span>
+                            <span class="vh-date">${escapeHtml(formatHumanDateTimeEs(s.createdAt))}</span>
                             <span class="vh-badge">${escapeHtml(reasonLabel(s.reason))}</span>
                           </div>
                           <div class="vh-item-title">${escapeHtml(s.title || "Sin título")}</div>
@@ -68,7 +68,7 @@ export async function openVersionHistoryModal(
                   <div class="vh-preview-head">
                     <div>
                       <div class="vh-preview-title">${escapeHtml(selected.title || "Sin título")}</div>
-                      <div class="vh-preview-sub">Guardada el ${escapeHtml(selected.createdAt.replace("T", " "))} · ${selected.wordCount} palabras</div>
+                      <div class="vh-preview-sub">Guardada el ${escapeHtml(formatHumanDateTimeEs(selected.createdAt))} · ${selected.wordCount} palabras</div>
                     </div>
                     <div class="vh-preview-actions">
                       <button type="button" class="btn btn-sm btn-danger-ghost" id="vh-delete">Eliminar</button>
@@ -109,6 +109,13 @@ export async function openVersionHistoryModal(
 
     overlay.querySelector("#vh-delete")?.addEventListener("click", async () => {
       if (!selected) return;
+      const ok = await confirmDialog({
+        title: "Eliminar versión guardada",
+        message: `¿Eliminar la instantánea del ${formatHumanDateTimeEs(selected.createdAt)}? Esta acción no se puede deshacer.`,
+        confirmText: "Eliminar versión",
+        danger: true,
+      });
+      if (!ok) return;
       await api.deleteNoteSnapshot(selected.id);
       snapshots = snapshots.filter((s) => s.id !== selected.id);
       selectedId = snapshots[0]?.id ?? null;

@@ -216,7 +216,6 @@ export class CalendarView {
                 <button class="seg-btn" data-view="day">Día</button>
                 <button class="seg-btn" data-view="agenda">Agenda</button>
               </div>
-              <button class="btn btn-ghost btn-sm" id="btn-test-notif" title="Enviar notificación de prueba">${icons.bell(14)} <span>Probar alerta</span></button>
             </div>
           </header>
 
@@ -260,15 +259,6 @@ export class CalendarView {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-view]");
       if (!btn) return;
       this.setViewMode(btn.dataset.view as CalendarViewMode);
-    });
-
-    this.root.querySelector("#btn-test-notif")!.addEventListener("click", async () => {
-      try {
-        await api.sendTestNotification();
-        showStatusToast("Notificación de prueba enviada", "success");
-      } catch (err) {
-        showStatusToast(`Error enviando notificación: ${err}`, "error");
-      }
     });
 
     this.root.querySelectorAll<HTMLInputElement>("[data-cat-filter]").forEach((chk) => {
@@ -344,8 +334,8 @@ export class CalendarView {
       <div class="mini-cal-header">
         <span class="mini-cal-title">${MONTHS_ES[month]} ${year}</span>
         <div class="mini-cal-arrows">
-          <button class="icon-btn-xs" id="mini-prev">‹</button>
-          <button class="icon-btn-xs" id="mini-next">›</button>
+          <button class="icon-btn-xs" id="mini-prev" title="Mes anterior">${icons.chevronLeft(14)}</button>
+          <button class="icon-btn-xs" id="mini-next" title="Mes siguiente">${icons.chevronRight(14)}</button>
         </div>
       </div>
       <div class="mini-cal-weekdays">
@@ -423,8 +413,7 @@ export class CalendarView {
     this.upcomingEl.querySelectorAll<HTMLButtonElement>("[data-complete-id]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
-        await api.completeEvent(btn.dataset.completeId!);
-        await this.refresh();
+        await this.completeEventWithUndo(btn.dataset.completeId!);
       });
     });
 
@@ -858,12 +847,49 @@ export class CalendarView {
     );
   }
 
+  private async completeEventWithUndo(evId: string): Promise<void> {
+    const prev = this.events.find((e) => e.id === evId);
+    if (!prev) return;
+    const prevSnapshot = { ...prev };
+    await api.completeEvent(evId);
+    await this.refresh();
+    const label =
+      prevSnapshot.status === "COMPLETED"
+        ? `"${prevSnapshot.title}" marcado como pendiente`
+        : `"${prevSnapshot.title}" completado`;
+    showStatusToast(label, "success", {
+      actionLabel: "Deshacer",
+      onAction: () => {
+        void (async () => {
+          await api.updateEvent({
+            id: prevSnapshot.id,
+            title: prevSnapshot.title,
+            description: prevSnapshot.description,
+            startAt: prevSnapshot.startAt,
+            endAt: prevSnapshot.endAt,
+            allDay: prevSnapshot.allDay,
+            color: prevSnapshot.color,
+            category: prevSnapshot.category,
+            recurrenceRule: prevSnapshot.recurrenceRule,
+            remindBeforeMinutes: prevSnapshot.remindBeforeMinutes,
+            status: prevSnapshot.status,
+            linkedNoteId: prevSnapshot.linkedNoteId,
+          });
+          await this.refresh();
+          showStatusToast("Cambio deshecho", "info");
+        })();
+      },
+    });
+  }
+
   private async persistMovedEvent(
     ev: ReminderEvent,
     startAt: string,
     endAt: string,
     toastMsg: string
   ): Promise<void> {
+    const prevStart = ev.startAt;
+    const prevEnd = ev.endAt;
     try {
       await api.updateEvent({
         id: ev.id,
@@ -880,7 +906,29 @@ export class CalendarView {
         linkedNoteId: ev.linkedNoteId,
       });
       await this.refresh();
-      showStatusToast(toastMsg, "success");
+      showStatusToast(toastMsg, "success", {
+        actionLabel: "Deshacer",
+        onAction: () => {
+          void (async () => {
+            await api.updateEvent({
+              id: ev.id,
+              title: ev.title,
+              description: ev.description,
+              startAt: prevStart,
+              endAt: prevEnd,
+              allDay: ev.allDay,
+              color: ev.color,
+              category: ev.category,
+              recurrenceRule: ev.recurrenceRule,
+              remindBeforeMinutes: ev.remindBeforeMinutes,
+              status: ev.status,
+              linkedNoteId: ev.linkedNoteId,
+            });
+            await this.refresh();
+            showStatusToast("Horario restaurado", "info");
+          })();
+        },
+      });
     } catch (err) {
       showStatusToast(`No se pudo reprogramar: ${err}`, "error");
     }
@@ -949,9 +997,9 @@ export class CalendarView {
                                   <div class="agenda-card-badges">
                                     <span class="badge">${ev.allDay ? "Todo el día" : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`}</span>
                                     <span class="badge">${escapeHtml(ev.category)}</span>
-                                    <span class="badge">🔔 ${alertTxt}</span>
-                                    ${rec ? `<span class="badge">↻ ${rec}</span>` : ""}
-                                    ${ev.linkedNoteId ? `<button class="badge badge-link" data-ag-note="${ev.linkedNoteId}">📝 Ver nota</button>` : ""}
+                                    <span class="badge badge-icon">${icons.bell(11)} ${alertTxt}</span>
+                                    ${rec ? `<span class="badge badge-icon">${icons.repeat(11)} ${rec}</span>` : ""}
+                                    ${ev.linkedNoteId ? `<button class="badge badge-link badge-icon" data-ag-note="${ev.linkedNoteId}">${icons.fileText(11)} Ver nota</button>` : ""}
                                   </div>
                                 </div>
                               </div>`;
@@ -975,8 +1023,7 @@ export class CalendarView {
     this.mainBodyEl.querySelectorAll<HTMLButtonElement>("[data-ag-complete]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
-        await api.completeEvent(btn.dataset.agComplete!);
-        await this.refresh();
+        await this.completeEventWithUndo(btn.dataset.agComplete!);
       });
     });
 

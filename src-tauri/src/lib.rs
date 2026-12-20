@@ -156,6 +156,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_folders,
             commands::create_folder,
+            commands::update_folder,
             commands::delete_folder,
             commands::list_notes,
             commands::list_trashed_notes,

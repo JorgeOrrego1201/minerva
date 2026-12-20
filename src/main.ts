@@ -5,7 +5,7 @@ import { NotesView } from "./editor/notesView";
 import type { AppSettings, ReminderEvent } from "./types";
 import { CommandPalette } from "./utils/commandPalette";
 import { escapeHtml, formatBytes, formatTimeHM, toDateKey } from "./utils/date";
-import { showStatusToast } from "./utils/dialogs";
+import { confirmDialog, openShortcutsHelpModal, showStatusToast } from "./utils/dialogs";
 import { icons } from "./utils/icons";
 import { playAlertChime } from "./utils/sound";
 
@@ -28,7 +28,10 @@ class MinervaApp {
   private palette!: CommandPalette;
   private appShellEl!: HTMLElement;
   private focusExitBtnEl!: HTMLButtonElement;
+  private themeToggleBtnEl!: HTMLButtonElement;
   private focusMode = false;
+  private prevSidebarState: { notes: boolean; calendar: boolean } = { notes: false, calendar: false };
+  private settingsDirty = false;
   private notesRoot!: HTMLElement;
   private calendarRoot!: HTMLElement;
   private agendaBadgeEl!: HTMLElement;
@@ -128,6 +131,9 @@ class MinervaApp {
         this.switchTab("notes");
         void this.notesView.quickExportActiveNote("pdf");
       },
+      onOpenHelp: () => {
+        openShortcutsHelpModal();
+      },
     });
 
     this.bindGlobalEvents();
@@ -159,7 +165,8 @@ class MinervaApp {
           <div class="rail-bottom">
             <button class="rail-icon-btn" id="btn-focus-mode" title="Modo enfoque: ocultar todos los menús laterales (Ctrl+Shift+\\)">${icons.maximizeFocus(17)}</button>
             <button class="rail-icon-btn" id="btn-quick-palette" title="Paleta rápida (Ctrl+K)">${icons.search(17)}</button>
-            <button class="rail-icon-btn" id="btn-theme-toggle" title="Cambiar tema claro/oscuro">${icons.sunMoon(17)}</button>
+            <button class="rail-icon-btn" id="btn-theme-toggle" title="Cambiar a tema oscuro">${icons.moon(17)}</button>
+            <button class="rail-icon-btn" id="btn-help-shortcuts" title="Guía rápida y atajos de teclado (F1)">${icons.helpCircle(17)}</button>
             <button class="rail-icon-btn" id="btn-settings" title="Preferencias y copias de seguridad">${icons.settings(17)}</button>
           </div>
         </nav>
@@ -179,6 +186,7 @@ class MinervaApp {
 
     this.appShellEl = document.querySelector("#app-shell")!;
     this.focusExitBtnEl = document.querySelector("#btn-exit-focus")!;
+    this.themeToggleBtnEl = document.querySelector("#btn-theme-toggle")!;
     this.notesRoot = document.querySelector("#view-notes")!;
     this.calendarRoot = document.querySelector("#view-calendar")!;
     this.agendaBadgeEl = document.querySelector("#agenda-today-badge")!;
@@ -212,17 +220,32 @@ class MinervaApp {
       await api.updateSettings(this.settings);
     });
 
+    document.querySelector("#btn-help-shortcuts")!.addEventListener("click", () => {
+      openShortcutsHelpModal();
+    });
+
     document.querySelector("#btn-settings")!.addEventListener("click", () => {
       void this.openSettingsModal();
     });
 
     this.settingsOverlay.addEventListener("click", (e) => {
-      if (e.target === this.settingsOverlay) this.settingsOverlay.classList.add("hidden");
+      if (e.target === this.settingsOverlay) void this.requestCloseSettings();
     });
 
     document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !this.settingsOverlay.classList.contains("hidden")) {
+        e.preventDefault();
+        void this.requestCloseSettings();
+        return;
+      }
+      if (e.key === "F1") {
+        e.preventDefault();
+        openShortcutsHelpModal();
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       const isBackslash = e.key === "\\" || e.key === "|" || e.code === "Backslash";
+      const low = e.key.toLowerCase();
       if (isBackslash) {
         e.preventDefault();
         if (e.shiftKey) {
@@ -230,7 +253,7 @@ class MinervaApp {
         } else {
           this.toggleActiveSidebar();
         }
-      } else if (e.key.toLowerCase() === "k") {
+      } else if (low === "k") {
         e.preventDefault();
         this.palette.toggle();
       } else if (e.key === "1") {
@@ -239,13 +262,31 @@ class MinervaApp {
       } else if (e.key === "2") {
         e.preventDefault();
         this.switchTab("calendar");
-      } else if (e.key.toLowerCase() === "n") {
+      } else if (low === "n") {
         e.preventDefault();
         if (this.activeTab === "notes") {
           void this.notesView.createNewNote();
         } else {
           this.calendarView.openCreateModal();
         }
+      } else if (low === "s" && this.activeTab === "notes") {
+        e.preventDefault();
+        void this.notesView.forceSaveWithSnapshot();
+      } else if (e.shiftKey && low === "o" && this.activeTab === "notes") {
+        e.preventDefault();
+        this.notesView.toggleOutline();
+      } else if (e.shiftKey && low === "h" && this.activeTab === "notes") {
+        e.preventDefault();
+        void this.notesView.openVersionHistory();
+      } else if (this.activeTab === "notes" && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        this.notesView.adjustZoom(10);
+      } else if (this.activeTab === "notes" && e.key === "-") {
+        e.preventDefault();
+        this.notesView.adjustZoom(-10);
+      } else if (this.activeTab === "notes" && e.key === "0") {
+        e.preventDefault();
+        this.notesView.adjustZoom("reset");
       }
     });
   }
@@ -276,15 +317,21 @@ class MinervaApp {
   }
 
   private toggleFocusMode(forceState?: boolean): void {
-    this.focusMode = forceState !== undefined ? forceState : !this.focusMode;
+    const next = forceState !== undefined ? forceState : !this.focusMode;
+    if (next === this.focusMode) return;
+    this.focusMode = next;
     this.appShellEl.classList.toggle("focus-mode", this.focusMode);
     this.focusExitBtnEl.classList.toggle("hidden", !this.focusMode);
     if (this.focusMode) {
+      this.prevSidebarState = {
+        notes: this.notesView.isSidebarCollapsed(),
+        calendar: this.calendarView.isSidebarCollapsed(),
+      };
       this.notesView.toggleSidebar(true);
       this.calendarView.toggleSidebar(true);
     } else {
-      this.notesView.toggleSidebar(false);
-      this.calendarView.toggleSidebar(false);
+      this.notesView.toggleSidebar(this.prevSidebarState.notes);
+      this.calendarView.toggleSidebar(this.prevSidebarState.calendar);
     }
   }
 
@@ -313,6 +360,26 @@ class MinervaApp {
 
   private applyTheme(theme: "light" | "dark"): void {
     document.documentElement.setAttribute("data-theme", theme);
+    if (this.themeToggleBtnEl) {
+      this.themeToggleBtnEl.innerHTML = theme === "dark" ? icons.sunMoon(17) : icons.moon(17);
+      this.themeToggleBtnEl.title =
+        theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro";
+    }
+  }
+
+  private async requestCloseSettings(): Promise<void> {
+    if (this.settingsDirty) {
+      const ok = await confirmDialog({
+        title: "Descartar cambios",
+        message: "Tienes preferencias modificadas sin guardar. ¿Deseas cerrar sin guardar?",
+        confirmText: "Descartar",
+        cancelText: "Seguir editando",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    this.settingsDirty = false;
+    this.settingsOverlay.classList.add("hidden");
   }
 
   private showReminderAlertToast(ev: ReminderEvent): void {
@@ -379,6 +446,7 @@ class MinervaApp {
     ]);
 
     let pendingExportDir: string | null = this.settings.exportDir;
+    this.settingsDirty = false;
 
     this.settingsOverlay.innerHTML = `
       <div class="modal-card modal-card-md">
@@ -459,9 +527,9 @@ class MinervaApp {
               <code class="db-path-code" title="${escapeHtml(dataInfo.dbPath)}">${escapeHtml(dataInfo.dbPath)}</code>
             </div>
             <div class="backup-actions">
-              <button class="btn btn-sm btn-ghost" id="btn-backup-db">Respaldo SQLite (.db)</button>
-              <button class="btn btn-sm btn-ghost" id="btn-backup-json">Exportar JSON</button>
-              <button class="btn btn-sm btn-ghost" id="btn-open-data-dir">Abrir carpeta</button>
+              <button class="btn btn-sm btn-ghost" id="btn-backup-db">Copia de seguridad completa (.db)</button>
+              <button class="btn btn-sm btn-ghost" id="btn-backup-json">Exportar datos (.json)</button>
+              <button class="btn btn-sm btn-ghost" id="btn-open-data-dir">Abrir carpeta de datos</button>
             </div>
           </div>
 
@@ -477,8 +545,14 @@ class MinervaApp {
 
     const exportDirCode = this.settingsOverlay.querySelector<HTMLElement>("#set-export-dir-code")!;
 
+    this.settingsOverlay.querySelectorAll("input, select").forEach((el) => {
+      el.addEventListener("change", () => {
+        this.settingsDirty = true;
+      });
+    });
+
     this.settingsOverlay.querySelector("#set-close")!.addEventListener("click", () => {
-      this.settingsOverlay.classList.add("hidden");
+      void this.requestCloseSettings();
     });
 
     this.settingsOverlay.querySelector("#btn-pick-export-dir")!.addEventListener("click", async () => {
@@ -486,6 +560,7 @@ class MinervaApp {
         const picked = await api.pickExportDirectory(pendingExportDir || resolvedExportDir);
         if (picked) {
           pendingExportDir = picked;
+          this.settingsDirty = true;
           exportDirCode.textContent = picked;
           exportDirCode.title = picked;
         }
@@ -496,6 +571,7 @@ class MinervaApp {
 
     this.settingsOverlay.querySelector("#btn-reset-export-dir")!.addEventListener("click", () => {
       pendingExportDir = null;
+      this.settingsDirty = true;
       exportDirCode.textContent = "Documentos\\Minerva (predeterminada)";
       exportDirCode.title = "Documentos\\Minerva";
     });
@@ -590,6 +666,7 @@ class MinervaApp {
         }
       }
 
+      this.settingsDirty = false;
       this.settingsOverlay.classList.add("hidden");
       showStatusToast("Preferencias guardadas", "success");
     });

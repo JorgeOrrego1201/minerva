@@ -1,6 +1,7 @@
 import { api } from "../api";
 import { CATEGORY_PRESETS, type ExportFormat, type ExportResult, type Folder } from "../types";
 import { escapeHtml, formatBytes } from "./date";
+import { icons } from "./icons";
 
 export interface ConfirmDialogOptions {
   title: string;
@@ -8,6 +9,30 @@ export interface ConfirmDialogOptions {
   confirmText?: string;
   cancelText?: string;
   danger?: boolean;
+}
+
+export interface StatusToastOptions {
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
+}
+
+export function friendlyErrorMessage(err: unknown): string {
+  const raw = String(err ?? "Error inesperado").replace(/^Error:\s*/i, "");
+  const low = raw.toLowerCase();
+  if (low.includes("os error 32") || low.includes("being used by another process")) {
+    return "El archivo está abierto en otro programa (por ejemplo Word o un lector PDF). Ciérralo e inténtalo de nuevo.";
+  }
+  if (low.includes("os error 5") || low.includes("access is denied") || low.includes("permission denied")) {
+    return "No hay permisos de escritura en esa carpeta. Prueba guardando en Documentos\\Minerva.";
+  }
+  if (low.includes("sqlite_busy") || low.includes("database is locked")) {
+    return "La base de datos está ocupada en este momento. Reintenta en unos segundos.";
+  }
+  if (low.includes("printtopdf")) {
+    return "No se pudo generar el PDF directo. Comprueba que la ruta destino sea válida o usa Imprimir.";
+  }
+  return raw;
 }
 
 export function confirmDialog(opts: ConfirmDialogOptions): Promise<boolean> {
@@ -18,7 +43,7 @@ export function confirmDialog(opts: ConfirmDialogOptions): Promise<boolean> {
       <div class="modal-card modal-card-sm" role="alertdialog" aria-modal="true">
         <div class="modal-header">
           <h3>${escapeHtml(opts.title)}</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">✕</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
         </div>
         <div class="modal-body">
           <p class="dialog-message">${escapeHtml(opts.message)}</p>
@@ -57,28 +82,31 @@ export function confirmDialog(opts: ConfirmDialogOptions): Promise<boolean> {
   });
 }
 
-export function folderDialog(): Promise<{ name: string; color: string } | null> {
+export function folderDialog(
+  initial?: { name: string; color: string }
+): Promise<{ name: string; color: string } | null> {
   return new Promise((resolve) => {
-    let selectedColor = CATEGORY_PRESETS[0].color;
+    const isEdit = Boolean(initial);
+    let selectedColor = initial?.color || CATEGORY_PRESETS[0].color;
     const overlay = document.createElement("div");
     overlay.className = "modal-overlay";
     overlay.innerHTML = `
       <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
         <div class="modal-header">
-          <h3>Nueva carpeta</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">✕</button>
+          <h3>${isEdit ? "Editar carpeta" : "Nueva carpeta"}</h3>
+          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="folder-dialog-form">
           <div class="form-field">
             <label for="fd-name">Nombre de la carpeta</label>
-            <input id="fd-name" type="text" required maxlength="48" placeholder="Ej. Proyectos, Universidad, Compras..." />
+            <input id="fd-name" type="text" required maxlength="48" value="${escapeHtml(initial?.name ?? "")}" placeholder="Ej. Proyectos, Universidad, Compras..." />
           </div>
           <div class="form-field">
             <label>Color identificador</label>
             <div class="category-swatches">
               ${CATEGORY_PRESETS.map(
-                (p, i) => `
-                  <button type="button" class="cat-swatch ${i === 0 ? "active" : ""}" data-fd-color="${p.color}">
+                (p) => `
+                  <button type="button" class="cat-swatch ${selectedColor.toLowerCase() === p.color.toLowerCase() ? "active" : ""}" data-fd-color="${p.color}">
                     <span class="dot" style="background:${p.color}"></span>
                     <span>${p.name}</span>
                   </button>`
@@ -89,7 +117,7 @@ export function folderDialog(): Promise<{ name: string; color: string } | null> 
             <span></span>
             <div class="modal-footer-right">
               <button type="button" class="btn btn-ghost" data-cancel>Cancelar</button>
-              <button type="submit" class="btn btn-primary">Crear carpeta</button>
+              <button type="submit" class="btn btn-primary">${isEdit ? "Guardar cambios" : "Crear carpeta"}</button>
             </div>
           </div>
         </form>
@@ -131,6 +159,7 @@ export function folderDialog(): Promise<{ name: string; color: string } | null> 
     document.addEventListener("keydown", onKey);
     document.body.appendChild(overlay);
     input.focus();
+    if (isEdit) input.select();
   });
 }
 
@@ -142,7 +171,7 @@ export function linkDialog(currentUrl = ""): Promise<{ url: string; remove?: boo
       <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
         <div class="modal-header">
           <h3>${currentUrl ? "Editar enlace" : "Insertar enlace"}</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">✕</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="link-dialog-form">
           <div class="form-field">
@@ -200,7 +229,11 @@ export function linkDialog(currentUrl = ""): Promise<{ url: string; remove?: boo
   });
 }
 
-export function showStatusToast(message: string, variant: "info" | "success" | "error" = "info"): void {
+export function showStatusToast(
+  message: string,
+  variant: "info" | "success" | "error" = "info",
+  options: StatusToastOptions = {}
+): void {
   let host = document.querySelector<HTMLElement>("#status-toast-host");
   if (!host) {
     host = document.createElement("div");
@@ -208,15 +241,41 @@ export function showStatusToast(message: string, variant: "info" | "success" | "
     host.className = "status-toast-host";
     document.body.appendChild(host);
   }
-  const toast = document.createElement("div");
-  toast.className = `status-toast status-toast-${variant}`;
-  toast.textContent = message;
-  host.appendChild(toast);
 
-  window.setTimeout(() => {
+  const hasAction = Boolean(options.actionLabel && options.onAction);
+  const isError = variant === "error";
+  const displayMsg = isError ? friendlyErrorMessage(message) : message;
+  const duration = options.durationMs ?? (isError ? 7200 : hasAction ? 5600 : 3200);
+
+  const toast = document.createElement("div");
+  toast.className = `status-toast status-toast-${variant}${hasAction || isError ? " status-toast-interactive" : ""}`;
+  toast.innerHTML = `
+    <span class="status-toast-msg">${escapeHtml(displayMsg)}</span>
+    ${hasAction ? `<button type="button" class="toast-mini-btn" data-toast-action>${escapeHtml(options.actionLabel!)}</button>` : ""}
+    ${isError || hasAction ? `<button type="button" class="status-toast-close" data-toast-close title="Cerrar">${icons.close(12)}</button>` : ""}
+  `;
+
+  let removed = false;
+  const dismiss = () => {
+    if (removed) return;
+    removed = true;
     toast.classList.add("fade-out");
     window.setTimeout(() => toast.remove(), 220);
-  }, 3200);
+  };
+
+  const timer = window.setTimeout(dismiss, duration);
+
+  toast.querySelector("[data-toast-action]")?.addEventListener("click", () => {
+    window.clearTimeout(timer);
+    dismiss();
+    options.onAction?.();
+  });
+  toast.querySelector("[data-toast-close]")?.addEventListener("click", () => {
+    window.clearTimeout(timer);
+    dismiss();
+  });
+
+  host.appendChild(toast);
 }
 
 export function showExportSuccessToast(result: ExportResult, labelPrefix = "Exportado"): void {
@@ -236,8 +295,15 @@ export function showExportSuccessToast(result: ExportResult, labelPrefix = "Expo
     <div class="toast-action-btns">
       <button type="button" class="toast-mini-btn" data-open-file>Abrir archivo</button>
       <button type="button" class="toast-mini-btn" data-reveal-file>Mostrar en carpeta</button>
+      <button type="button" class="status-toast-close" data-toast-close title="Cerrar">${icons.close(12)}</button>
     </div>
   `;
+
+  const dismiss = () => {
+    toast.classList.add("fade-out");
+    window.setTimeout(() => toast.remove(), 240);
+  };
+  const timer = window.setTimeout(dismiss, 7000);
 
   toast.querySelector("[data-open-file]")!.addEventListener("click", () => {
     void api.openFileInOs(result.path).catch((e) => showStatusToast(String(e), "error"));
@@ -245,13 +311,12 @@ export function showExportSuccessToast(result: ExportResult, labelPrefix = "Expo
   toast.querySelector("[data-reveal-file]")!.addEventListener("click", () => {
     void api.revealInFolder(result.path).catch((e) => showStatusToast(String(e), "error"));
   });
+  toast.querySelector("[data-toast-close]")!.addEventListener("click", () => {
+    window.clearTimeout(timer);
+    dismiss();
+  });
 
   host.appendChild(toast);
-
-  window.setTimeout(() => {
-    toast.classList.add("fade-out");
-    window.setTimeout(() => toast.remove(), 240);
-  }, 6500);
 }
 
 export function saveTemplateDialog(
@@ -264,7 +329,7 @@ export function saveTemplateDialog(
       <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
         <div class="modal-header">
           <h3>Guardar nota como plantilla</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">✕</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="tpl-save-form">
           <div class="form-field">
@@ -336,7 +401,7 @@ export function batchExportDialog(
       <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
         <div class="modal-header">
           <h3>Exportación en lote</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">✕</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="batch-exp-form">
           <div class="form-field">
@@ -403,4 +468,76 @@ export function batchExportDialog(
     document.addEventListener("keydown", onKey);
     document.body.appendChild(overlay);
   });
+}
+
+export function openShortcutsHelpModal(): void {
+  const existing = document.querySelector("#minerva-help-overlay");
+  if (existing) {
+    existing.remove();
+    return;
+  }
+
+  const overlay = document.createElement("div");
+  overlay.id = "minerva-help-overlay";
+  overlay.className = "modal-overlay";
+  overlay.innerHTML = `
+    <div class="modal-card modal-card-md" role="dialog" aria-modal="true" aria-label="Guía rápida y atajos de teclado">
+      <div class="modal-header">
+        <div class="modal-title-inline">
+          ${icons.helpCircle(16)}
+          <h3>Guía rápida y atajos de Minerva</h3>
+        </div>
+        <button type="button" class="icon-btn-xs" data-help-close title="Cerrar">${icons.close(15)}</button>
+      </div>
+      <div class="modal-body help-modal-body">
+        <div class="help-section">
+          <h4>Navegación general</h4>
+          <div class="help-shortcuts-grid">
+            <span>Paleta rápida (notas, eventos y acciones)</span><kbd class="palette-kbd">Ctrl + K</kbd>
+            <span>Ir a Notas / Ir a Agenda</span><span><kbd class="palette-kbd">Ctrl + 1</kbd> / <kbd class="palette-kbd">Ctrl + 2</kbd></span>
+            <span>Nueva nota o recordatorio</span><kbd class="palette-kbd">Ctrl + N</kbd>
+            <span>Mostrar u ocultar panel lateral</span><kbd class="palette-kbd">Ctrl + \\</kbd>
+            <span>Modo enfoque sin distracciones</span><kbd class="palette-kbd">Ctrl + Shift + \\</kbd>
+            <span>Abrir esta guía de ayuda</span><kbd class="palette-kbd">F1</kbd>
+          </div>
+        </div>
+
+        <div class="help-section">
+          <h4>Editor de notas y productividad</h4>
+          <div class="help-shortcuts-grid">
+            <span>Guardar y crear instantánea de versión</span><kbd class="palette-kbd">Ctrl + S</kbd>
+            <span>Buscar y reemplazar en la nota</span><kbd class="palette-kbd">Ctrl + F</kbd>
+            <span>Copiar y aplicar formato (Brocha)</span><span><kbd class="palette-kbd">Ctrl+Shift+C</kbd> / <kbd class="palette-kbd">V</kbd></span>
+            <span>Mostrar u ocultar Esquema del documento</span><kbd class="palette-kbd">Ctrl + Shift + O</kbd>
+            <span>Abrir Historial de versiones</span><kbd class="palette-kbd">Ctrl + Shift + H</kbd>
+            <span>Zoom del documento (acercar / alejar / 100%)</span><span><kbd class="palette-kbd">Ctrl + +</kbd> / <kbd class="palette-kbd">−</kbd> / <kbd class="palette-kbd">0</kbd></span>
+          </div>
+        </div>
+
+        <div class="help-section">
+          <h4>Comandos rápidos al escribir</h4>
+          <div class="help-tips-list">
+            <div><code>/</code> en una línea vacía abre el menú de bloques (títulos, listas, tablas, código, fecha).</div>
+            <div><code>[[</code> enlaza con otra nota o crea una nota nueva conectada.</div>
+            <div><code>#etiqueta</code> clasifica notas y permite filtrarlas desde el panel izquierdo.</div>
+            <div>En listas de tareas, pulsa el icono de calendario a la derecha para agendar un recordatorio vinculado.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    overlay.remove();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector("[data-help-close]")!.addEventListener("click", close);
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(overlay);
 }
