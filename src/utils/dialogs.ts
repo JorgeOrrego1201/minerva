@@ -653,7 +653,7 @@ export function openShortcutsHelpModal(): void {
             <span>Paleta rápida (notas, eventos y acciones)</span><kbd class="palette-kbd">Ctrl + K</kbd>
             <span>Ir a Notas / Ir a Agenda</span><span><kbd class="palette-kbd">Ctrl + 1</kbd> / <kbd class="palette-kbd">Ctrl + 2</kbd></span>
             <span>Nueva nota o recordatorio</span><kbd class="palette-kbd">Ctrl + N</kbd>
-            <span>Mostrar u ocultar panel lateral</span><kbd class="palette-kbd">Ctrl + \\</kbd>
+            <span>Mostrar u ocultar barra lateral</span><kbd class="palette-kbd">Ctrl + \\</kbd>
             <span>Modo enfoque sin distracciones</span><kbd class="palette-kbd">Ctrl + Shift + \\</kbd>
             <span>Abrir esta guía de ayuda</span><kbd class="palette-kbd">F1</kbd>
           </div>
