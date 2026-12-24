@@ -62,17 +62,20 @@ export class FolderListController {
   public render(): void {
     this.root.querySelector("#btn-toggle-trash")!.classList.toggle("active", this.hooks.isViewingTrash());
     const tree = this.buildTree();
-    const chips: string[] = [
-      `<button class="folder-chip ${!this.hooks.isViewingTrash() && this.selectedId === null ? "active" : ""}" data-folder="">Todas</button>`,
+    const rowAttrs = (id: string | null) =>
+      !this.hooks.isViewingTrash() && this.selectedId === id
+        ? `class="side-row active" aria-current="true"`
+        : `class="side-row"`;
+    const rows: string[] = [
+      `<div class="folder-row"><button ${rowAttrs(null)} data-folder="">${icons.notes(16)} <span class="side-row-label">Todas las notas</span></button></div>`,
       ...tree.map(
         ({ folder: f, depth }) => `
-          <div class="folder-chip-wrap ${depth > 0 ? `folder-depth-${depth}` : ""}">
-            <button class="folder-chip ${!this.hooks.isViewingTrash() && this.selectedId === f.id ? "active" : ""}" data-folder="${f.id}">
-              ${depth > 0 ? `<span class="folder-branch-glyph">↳</span>` : ""}
-              <span class="dot" style="background:${escapeHtml(f.color)}"></span>
-              <span>${escapeHtml(f.name)}</span>
+          <div class="folder-row ${depth > 0 ? `folder-depth-${depth}` : ""}">
+            <button ${rowAttrs(f.id)} data-folder="${f.id}" title="${escapeHtml(f.name)}">
+              <span class="folder-icon" style="color:${escapeHtml(f.color)}">${icons.folderOpen(16)}</span>
+              <span class="side-row-label">${escapeHtml(f.name)}</span>
             </button>
-            <button type="button" class="folder-more-btn" data-folder-menu="${f.id}" title="Opciones de carpeta">${icons.moreHorizontal(15)}</button>
+            <button type="button" class="folder-more-btn" data-folder-menu="${f.id}" title="Opciones de carpeta" aria-label="Opciones de ${escapeHtml(f.name)}">${icons.moreHorizontal(15)}</button>
             <div class="folder-action-menu hidden" data-folder-popover="${f.id}">
               <button type="button" data-edit-folder="${f.id}">${icons.edit(12)} <span>Renombrar / subcarpeta</span></button>
               <button type="button" class="danger-link" data-del-folder="${f.id}">${icons.trash(12)} <span>Eliminar</span></button>
@@ -80,7 +83,7 @@ export class FolderListController {
           </div>`
       ),
     ];
-    this.listEl.innerHTML = chips.join("");
+    this.listEl.innerHTML = rows.join("");
 
     this.listEl.querySelectorAll<HTMLButtonElement>("[data-folder]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -153,7 +156,7 @@ export class FolderListController {
         if (!f) return;
         const ok = await confirmDialog({
           title: "Eliminar carpeta",
-          message: `¿Eliminar la carpeta "${f.name}"? Las notas que contiene se conservarán en "Todas".`,
+          message: `¿Eliminar la carpeta "${f.name}"? Las notas que contiene se conservarán en "Todas las notas".`,
           confirmText: "Eliminar carpeta",
           danger: true,
         });
@@ -168,14 +171,14 @@ export class FolderListController {
     });
 
     const currentFolder = this.hooks.getActiveFolderId() ?? "";
+    // The tree is in order, so the parents of each folder are the ones seen just before it
+    const path: string[] = [];
     this.noteFolderSelectEl.innerHTML = [
       `<option value="">Sin carpeta</option>`,
-      ...tree.map(
-        ({ folder: f, depth }) =>
-          `<option value="${f.id}" ${currentFolder === f.id ? "selected" : ""}>${
-            depth > 0 ? "— ".repeat(depth) : ""
-          }${escapeHtml(f.name)}</option>`
-      ),
+      ...tree.map(({ folder: f, depth }) => {
+        path.splice(depth, path.length, f.name);
+        return `<option value="${f.id}" ${currentFolder === f.id ? "selected" : ""}>${escapeHtml(path.join(" / "))}</option>`;
+      }),
     ].join("");
   }
 

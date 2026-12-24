@@ -101,6 +101,7 @@ import { FolderListController } from "./folderList";
 import { NotesListController } from "./notesList";
 import { Popovers } from "./popovers";
 import { ToolbarController } from "./toolbar";
+import { bindCollapsibleSections } from "../utils/collapsible";
 import { icons } from "../utils/icons";
 
 const lowlight = createLowlight(common);
@@ -166,6 +167,8 @@ export class NotesView {
   private attachmentsStripEl!: HTMLElement;
   private tabsBarEl!: HTMLElement;
   private titleInputEl!: HTMLInputElement;
+  private crumbTitleEl!: HTMLElement;
+  private pageHeadEl!: HTMLElement;
   private folderSelectEl!: HTMLSelectElement;
   private pinBtnEl!: HTMLButtonElement;
   private lockBtnEl!: HTMLButtonElement;
@@ -513,7 +516,6 @@ export class NotesView {
     this.sidebarCollapsed =
       forceState !== undefined ? forceState : !this.sidebarCollapsed;
     this.applySidebarState();
-    this.initPaneResizers();
     try {
       localStorage.setItem("minerva.notesSidebarCollapsed", String(this.sidebarCollapsed));
     } catch {
@@ -530,17 +532,19 @@ export class NotesView {
     const sidebarEl = this.root.querySelector<HTMLElement>(".notes-sidebar");
     const sbResizer = this.root.querySelector<HTMLElement>("#notes-sidebar-resizer");
     if (sidebarEl && sbResizer) {
+      // In the root element, so that the sidebar of the calendar has the same width
+      const rootStyle = document.documentElement.style;
       try {
         const saved = parseInt(localStorage.getItem("minerva.notesSidebarWidth") || "", 10);
         if (!Number.isNaN(saved) && saved >= 240 && saved <= 520) {
-          sidebarEl.style.setProperty("--notes-sidebar-width", `${saved}px`);
+          rootStyle.setProperty("--notes-sidebar-width", `${saved}px`);
         }
       } catch {
         // ignore
       }
 
       sbResizer.addEventListener("dblclick", () => {
-        sidebarEl.style.removeProperty("--notes-sidebar-width");
+        rootStyle.removeProperty("--notes-sidebar-width");
         try {
           localStorage.removeItem("minerva.notesSidebarWidth");
         } catch {
@@ -558,7 +562,7 @@ export class NotesView {
 
         const onMove = (ev: PointerEvent) => {
           const next = Math.round(Math.max(240, Math.min(520, startW + (ev.clientX - startX))));
-          sidebarEl.style.setProperty("--notes-sidebar-width", `${next}px`);
+          rootStyle.setProperty("--notes-sidebar-width", `${next}px`);
         };
         const onUp = () => {
           window.removeEventListener("pointermove", onMove);
@@ -633,8 +637,8 @@ export class NotesView {
   private applySidebarState(): void {
     this.layoutEl.classList.toggle("sidebar-collapsed", this.sidebarCollapsed);
     const tip = this.sidebarCollapsed
-      ? "Mostrar panel de notas (Ctrl+\\)"
-      : "Ocultar panel de notas (Ctrl+\\)";
+      ? "Mostrar barra lateral (Ctrl+\\)"
+      : "Ocultar barra lateral (Ctrl+\\)";
     this.sidebarToggleBtns.forEach((btn) => {
       btn.classList.toggle("active", this.sidebarCollapsed);
       btn.title = tip;
@@ -668,7 +672,8 @@ export class NotesView {
     const isPaginated = !isFull;
     this.editorPaperEl.classList.toggle("width-full", isFull);
     this.editorPaperEl.classList.toggle("is-paginated", isPaginated);
-    this.editorPaperEl.style.setProperty("--editor-zoom", String(this.editorZoom / 100));
+    this.editorPaneEl.classList.toggle("is-continuous", isFull);
+    this.editorScrollWrapEl.style.setProperty("--editor-zoom", String(this.editorZoom / 100));
     this.editor?.commands.setPaginationEnabled(isPaginated);
     if (this.plainHostEl) {
       this.plainHostEl.style.setProperty("--editor-zoom", String(this.editorZoom / 100));
@@ -701,7 +706,7 @@ export class NotesView {
     const narrow = available < SHEET_WIDTH + 2 * 36;
     const fit = narrow ? Math.min(1, (available - 2 * 12) / NARROW_SHEET_WIDTH) : 1;
     this.editorScrollWrapEl.classList.toggle("is-narrow", narrow);
-    this.editorPaperEl.style.setProperty("--sheet-fit", this.editorWidthMode === "full" ? "1" : fit.toFixed(3));
+    this.editorScrollWrapEl.style.setProperty("--sheet-fit", this.editorWidthMode === "full" ? "1" : fit.toFixed(3));
   }
 
   private updateRichPageIndicator(): void {
@@ -739,6 +744,8 @@ export class NotesView {
     this.attachmentsStripEl = this.root.querySelector("#attachments-strip")!;
     this.tabsBarEl = this.root.querySelector("#notes-tabs-bar")!;
     this.titleInputEl = this.root.querySelector("#note-title-input")!;
+    this.crumbTitleEl = this.root.querySelector("#crumb-title")!;
+    this.pageHeadEl = this.root.querySelector("#page-head")!;
     this.folderSelectEl = this.root.querySelector("#note-folder-select")!;
     this.pinBtnEl = this.root.querySelector("#btn-pin-note")!;
     this.lockBtnEl = this.root.querySelector("#btn-lock-note")!;
@@ -1227,6 +1234,8 @@ export class NotesView {
       if (this.outlineOpen) this.highlightVisibleOutlineItem();
     });
 
+    bindCollapsibleSections(this.root);
+
     // Global search button
     this.root.querySelector("#btn-global-search")!.addEventListener("click", () => {
       this.openGlobalSearch();
@@ -1360,7 +1369,20 @@ export class NotesView {
     this.titleInputEl.addEventListener("input", () => {
       if (this.isHydrating || !this.session.isEditable() || !this.activeNote) return;
       this.activeNote.title = this.titleInputEl.value;
+      this.showCrumbTitle();
       this.session.scheduleAutosave();
+    });
+
+    this.titleInputEl.addEventListener("keydown", (e) => {
+      if (e.isComposing || (e.key !== "Enter" && e.key !== "ArrowDown")) return;
+      e.preventDefault();
+      if (this.session.isPlain()) this.root.querySelector<HTMLElement>(".plain-textarea")?.focus();
+      else if (this.editor) {
+        // The command alone waits for the next frame, and what is typed meanwhile would go to the title
+        this.editor.commands.setTextSelection(1);
+        this.editor.view.focus();
+        this.editorScrollWrapEl.scrollTop = 0;
+      }
     });
 
     this.folderSelectEl.addEventListener("change", () => {
@@ -1909,6 +1931,27 @@ export class NotesView {
     });
   }
 
+  private showCrumbTitle(): void {
+    this.crumbTitleEl.textContent = this.titleInputEl.value.trim() || "Sin título";
+  }
+
+  /** The title scrolls with the page of a rich note; the plain editor scrolls on its own, below it. */
+  private placePageHead(inPage: boolean): void {
+    const head = this.pageHeadEl;
+    if (inPage === (head.parentElement === this.editorScrollWrapEl)) return;
+    const hadFocus = document.activeElement === this.titleInputEl;
+    if (inPage) this.editorScrollWrapEl.prepend(head);
+    else this.root.querySelector("#editor-body-row")!.before(head);
+    if (hadFocus) this.titleInputEl.focus();
+  }
+
+  /** Bars that float over the window, which would stay on screen over the calendar. */
+  public hideFloatingBars(): void {
+    this.bubbleMenu?.hide();
+    this.triggerMenus?.hide();
+    this.tableBar?.hide();
+  }
+
   private applyActiveNoteModeAndLock(): void {
     if (!this.activeNote) return;
     const isTrashed = Boolean(this.activeNote.deletedAt);
@@ -1938,6 +1981,7 @@ export class NotesView {
 
     this.toolbarEl.classList.toggle("hidden", isPlain || isReadOnly || isEncryptedLocked);
     this.editorScrollWrapEl.classList.toggle("hidden", isPlain || isEncryptedLocked);
+    this.placePageHead(!isPlain && !isEncryptedLocked);
     this.plainHostEl.classList.toggle("hidden", !isPlain || isEncryptedLocked);
     this.cursorPosEl.classList.toggle("hidden", !isPlain || isEncryptedLocked);
     this.widthToggleBtnEl.classList.toggle("hidden", isPlain || isEncryptedLocked);
@@ -2183,6 +2227,7 @@ export class NotesView {
 
     this.isHydrating = true;
     this.titleInputEl.value = note.title;
+    this.showCrumbTitle();
     this.folderSelectEl.value = note.folderId ?? "";
 
     if (isEncryptedLocked) {
@@ -2225,8 +2270,9 @@ export class NotesView {
       this.toolbar.sync();
     } else {
       this.refreshOutline(); // drops the headings of the previous note
-      this.tableBar?.hide();
     }
+    // Loading a note that ends in a table leaves the cursor in it
+    this.tableBar?.hide();
     this.list.markActive();
     if (isEncryptedLocked) {
       this.root.querySelector<HTMLInputElement>("#encrypted-gate-input")?.focus();

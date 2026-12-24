@@ -33,6 +33,7 @@ import {
   toDateKey,
 } from "../utils/date";
 import { showStatusToast } from "../utils/dialogs";
+import { bindCollapsibleSections } from "../utils/collapsible";
 import { icons } from "../utils/icons";
 import { EventModal, type EventModalDefaults } from "./eventModal";
 
@@ -59,7 +60,7 @@ interface PositionedEvent {
 const TWO_LINE_BLOCK_PX = 44;
 
 // Month view sizes in styles.css: weekday row, padding and header of a cell, and chip plus gap
-const MONTH_WEEKDAYS_HEIGHT = 32;
+const MONTH_WEEKDAYS_HEIGHT = 30;
 const MONTH_CELL_CHROME = 38;
 const MONTH_CHIP_STEP = 24;
 
@@ -177,8 +178,8 @@ export class CalendarView {
     this.layoutEl.classList.toggle("sidebar-collapsed", this.sidebarCollapsed);
     this.sidebarToggleBtn.classList.toggle("active", this.sidebarCollapsed);
     this.sidebarToggleBtn.title = this.sidebarCollapsed
-      ? "Mostrar panel del calendario (Ctrl+\\)"
-      : "Ocultar panel del calendario (Ctrl+\\)";
+      ? "Mostrar barra lateral (Ctrl+\\)"
+      : "Ocultar barra lateral (Ctrl+\\)";
     this.sidebarToggleBtn.setAttribute("aria-pressed", String(this.sidebarCollapsed));
   }
 
@@ -202,37 +203,47 @@ export class CalendarView {
   private renderShell(): void {
     this.root.innerHTML = `
       <div class="calendar-layout" id="calendar-layout">
-        <aside class="calendar-sidebar">
-          <button class="btn btn-primary btn-block" id="btn-create-event">
-            ${icons.plus(15)} <span>Crear recordatorio</span>
-          </button>
-
-          <div class="mini-cal-card" id="mini-cal-mount"></div>
-
-          <div class="cal-sidebar-section">
-            <div class="section-label">Calendarios / Categorías</div>
-            <div class="category-filters" id="category-filters">
-              ${CATEGORY_PRESETS.map(
-                (c) => `
-                  <label class="cat-filter-item">
-                    <input type="checkbox" checked data-cat-filter="${c.name}" />
-                    <span class="dot" style="background:${c.color}"></span>
-                    <span>${c.name}</span>
-                  </label>`
-              ).join("")}
-            </div>
+        <aside class="app-sidebar calendar-sidebar">
+          <div data-nav-slot="top"></div>
+          <div class="sidebar-create">
+            <button class="btn btn-primary" id="btn-create-event" title="Crear recordatorio (Ctrl+N)">
+              ${icons.plus(15)} <span>Crear recordatorio</span>
+            </button>
           </div>
 
-          <div class="cal-sidebar-section upcoming-section">
-            <div class="section-label">Próximos recordatorios</div>
-            <div class="upcoming-list" id="upcoming-list"></div>
+          <div class="sidebar-scroll">
+            <div class="mini-cal" id="mini-cal-mount"></div>
+
+            <section class="sidebar-section">
+              <div class="section-header-row">
+                <button type="button" class="section-label section-toggle" data-section-toggle="upcoming" aria-controls="upcoming-list">${icons.chevronRightSm(12)} Próximos recordatorios</button>
+              </div>
+              <div class="upcoming-list" id="upcoming-list"></div>
+            </section>
+
+            <section class="sidebar-section">
+              <div class="section-header-row">
+                <button type="button" class="section-label section-toggle" data-section-toggle="categories" aria-controls="category-filters">${icons.chevronRightSm(12)} Categorías</button>
+              </div>
+              <div class="category-filters" id="category-filters">
+                ${CATEGORY_PRESETS.map(
+                  (c) => `
+                    <label class="side-row">
+                      <input type="checkbox" checked data-cat-filter="${c.name}" />
+                      <span class="side-row-label">${c.name}</span>
+                      <span class="dot" style="background:${c.color}"></span>
+                    </label>`
+                ).join("")}
+              </div>
+            </section>
           </div>
+          <div data-nav-slot="bottom"></div>
         </aside>
 
         <section class="calendar-main">
           <header class="calendar-header">
             <div class="cal-nav-group">
-              <button class="icon-btn sidebar-toggle-btn" id="btn-toggle-cal-sidebar" title="Ocultar panel del calendario (Ctrl+\\)">${icons.panelLeft(16)}</button>
+              <button class="icon-btn sidebar-toggle-btn" id="btn-toggle-cal-sidebar" title="Ocultar barra lateral (Ctrl+\\)">${icons.panelLeft(16)}</button>
               <button class="btn btn-ghost btn-sm" id="btn-cal-today">Hoy</button>
               <div class="nav-arrows">
                 <button class="icon-btn" id="btn-cal-prev" title="Anterior" aria-label="Anterior">${icons.chevronLeft(16)}</button>
@@ -265,6 +276,7 @@ export class CalendarView {
   }
 
   private bindEvents(): void {
+    bindCollapsibleSections(this.root);
     this.root.querySelector("#btn-create-event")!.addEventListener("click", () => {
       this.openCreateModal({ date: this.focusDate });
     });
@@ -1027,7 +1039,7 @@ export class CalendarView {
         <div class="agenda-list">
           ${
             sortedDates.length === 0
-              ? `<div class="agenda-empty">No hay recordatorios en esta vista. ¡Crea uno con el botón "+ Crear recordatorio"!</div>`
+              ? `<div class="agenda-empty">No hay recordatorios en esta vista.</div>`
               : sortedDates
                   .map((dateKey) => {
                     const [y, m, d] = dateKey.split("-").map(Number);

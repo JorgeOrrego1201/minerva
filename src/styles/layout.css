@@ -26,96 +26,14 @@
 
 .pane-resizer:hover::after,
 .pane-resizer.is-dragging::after {
-  background: var(--accent);
-}
-
-/* Clearer surface contrast for panels, folders, statusbar & calendar */
-.cal-sidebar,
-.outline-panel,
-.comments-panel {
-  background: var(--bg-sidebar);
-}
-
-.outline-panel {
-  border-right: 1px solid var(--border-strong);
-}
-
-.comments-panel {
-  border-left: 1px solid var(--border-strong);
-}
-
-.editor-topbar {
-  border-bottom: 1px solid var(--border-strong);
-}
-
-.editor-statusbar {
-  background: var(--bg-toolbar);
-  border-top: 1px solid var(--border-strong);
-  color: var(--text-secondary);
-}
-
-.folder-chip {
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-}
-
-.folder-chip:hover {
-  border-color: var(--border-strong);
-}
-
-.folder-more-btn {
-  width: 24px;
-  height: 24px;
-  color: var(--text-secondary);
-}
-
-.attachment-del-btn {
-  padding: 4px 8px;
-}
-
-.month-weekdays {
-  background: var(--bg-sidebar);
-  border-bottom: 1px solid var(--border-strong);
-}
-
-.timegrid-header {
-  background: var(--bg-sidebar);
-  border-bottom: 1px solid var(--border-strong);
-}
-
-.calendar-header {
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-strong);
-}
-
-.cal-sidebar {
-  border-right: 1px solid var(--border-strong);
-}
-
-.agenda-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-xs);
-}
-
-.split-pane-body .split-rich-preview,
-.split-pane-body .split-plain-pre {
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 20px 24px;
-  box-shadow: var(--shadow-xs);
+  background: var(--accent-fill);
 }
 
 /* ---------- Large Desktop & Ultrawide Breakpoints (21:9 / 32:9) ---------- */
 
 @media (min-width: 1680px) {
-  .notes-sidebar {
-    width: var(--notes-sidebar-width, 326px);
-  }
-
-  .cal-sidebar {
-    width: 310px;
+  :root {
+    --sidebar-width: 288px;
   }
 
   .outline-panel {
@@ -132,7 +50,11 @@
 
   .editor-paper:not(.is-paginated) {
     max-width: 920px;
-    padding: 48px 64px;
+    padding: 8px 64px 48px;
+  }
+
+  .is-continuous .editor-scroll-wrap .page-head {
+    padding-inline: 64px;
   }
 
   .plain-gutter {
@@ -158,16 +80,8 @@
 }
 
 @media (min-width: 2200px) {
-  .nav-rail {
-    width: 76px;
-  }
-
-  .notes-sidebar {
-    width: var(--notes-sidebar-width, 368px);
-  }
-
-  .cal-sidebar {
-    width: 344px;
+  :root {
+    --sidebar-width: 312px;
   }
 
   .outline-panel {
@@ -184,7 +98,7 @@
 
   .editor-paper:not(.is-paginated) {
     max-width: 1000px;
-    padding: 54px 74px;
+    padding: 8px 74px 54px;
   }
 
   .editor-paper.width-full {
@@ -193,6 +107,11 @@
 
   .editor-paper.width-full + .backlinks-section {
     max-width: min(2100px, 100%);
+  }
+
+  .is-continuous .editor-scroll-wrap .page-head {
+    max-width: min(2100px, 100%);
+    padding-inline: 74px;
   }
 
   .note-tab {
@@ -207,12 +126,16 @@
 }
 
 @media (min-width: 2800px) {
-  .notes-sidebar {
-    width: var(--notes-sidebar-width, 400px);
+  :root {
+    --sidebar-width: 336px;
   }
 
   .editor-paper:not(.is-paginated) {
     max-width: 1080px;
+  }
+
+  .is-continuous .editor-scroll-wrap .page-head {
+    max-width: 100%;
   }
 
   .editor-paper.width-full {

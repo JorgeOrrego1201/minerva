@@ -90,6 +90,8 @@ class MinervaApp {
       }
     );
 
+    this.mountNav();
+
     await Promise.all([this.notesView.load(), this.calendarView.load()]);
 
     this.palette = new CommandPalette({
@@ -159,32 +161,28 @@ class MinervaApp {
     const app = document.querySelector<HTMLElement>("#app")!;
     app.innerHTML = `
       <div class="app-shell" id="app-shell">
-        <nav class="nav-rail" aria-label="Navegación principal">
-          <div class="rail-brand" title="Minerva — Notas y Recordatorios">
-            ${icons.minervaMark(21)}
-          </div>
-
-          <div class="rail-tabs">
-            <button class="rail-btn active" id="tab-notes" data-tab="notes" aria-current="page" title="Notas (Ctrl+1)">
-              ${icons.notes(19)}
-              <span>Notas</span>
+        <div class="hidden">
+          <nav class="app-nav" id="app-nav" aria-label="Navegación principal">
+            <div class="app-brand">${icons.minervaMark(24)} Minerva</div>
+            <button class="side-row" id="btn-quick-palette" title="Buscar notas, recordatorios y acciones (Ctrl+K)">
+              ${icons.search(16)} <span class="side-row-label">Buscar</span> <span class="side-row-hint">Ctrl K</span>
             </button>
-
-            <button class="rail-btn" id="tab-calendar" data-tab="calendar" title="Calendario y Recordatorios (Ctrl+2)">
-              <span class="rail-badge hidden" id="agenda-today-badge">0</span>
-              ${icons.calendar(19)}
-              <span>Agenda</span>
+            <button class="side-row active" id="tab-notes" data-tab="notes" aria-current="page" title="Notas (Ctrl+1)">
+              ${icons.notes(16)} <span class="side-row-label">Notas</span>
             </button>
-          </div>
+            <button class="side-row" id="tab-calendar" data-tab="calendar" title="Calendario y recordatorios (Ctrl+2)">
+              ${icons.calendar(16)} <span class="side-row-label">Agenda</span>
+              <span class="side-badge hidden" id="agenda-today-badge" title="Pendientes para hoy">0</span>
+            </button>
+          </nav>
 
-          <div class="rail-bottom">
-            <button class="rail-icon-btn" id="btn-focus-mode" title="Modo enfoque: ocultar todos los menús laterales (Ctrl+Shift+\\)">${icons.maximizeFocus(17)}</button>
-            <button class="rail-icon-btn" id="btn-quick-palette" title="Paleta rápida (Ctrl+K)">${icons.search(17)}</button>
-            <button class="rail-icon-btn" id="btn-theme-toggle" title="Cambiar a tema oscuro">${icons.moon(17)}</button>
-            <button class="rail-icon-btn" id="btn-help-shortcuts" title="Guía rápida y atajos de teclado (F1)">${icons.helpCircle(17)}</button>
-            <button class="rail-icon-btn" id="btn-settings" title="Preferencias y copias de seguridad">${icons.settings(17)}</button>
+          <div class="app-nav-footer" id="app-nav-footer" role="group" aria-label="Opciones de Minerva">
+            <button class="icon-btn" id="btn-settings" title="Preferencias y copias de seguridad" aria-label="Preferencias">${icons.settings(16)}</button>
+            <button class="icon-btn" id="btn-theme-toggle" title="Cambiar a tema oscuro">${icons.moon(16)}</button>
+            <button class="icon-btn" id="btn-focus-mode" title="Modo enfoque: ocultar los menús (Ctrl+Shift+\\)" aria-label="Modo enfoque">${icons.maximizeFocus(16)}</button>
+            <button class="icon-btn" id="btn-help-shortcuts" title="Guía rápida y atajos de teclado (F1)" aria-label="Ayuda y atajos">${icons.helpCircle(16)}</button>
           </div>
-        </nav>
+        </div>
 
         <main class="workspace-container">
           <div id="view-notes" class="workspace-view is-active"></div>
@@ -205,6 +203,20 @@ class MinervaApp {
     this.calendarRoot = document.querySelector("#view-calendar")!;
     this.agendaBadgeEl = document.querySelector("#agenda-today-badge")!;
     this.alertStackEl = document.querySelector("#alert-toast-stack")!;
+  }
+
+  /** The navigation is part of the sidebar of the view on screen: it moves with it. */
+  private mountNav(): void {
+    const view = this.activeTab === "notes" ? this.notesRoot : this.calendarRoot;
+    const focused = document.activeElement as HTMLElement | null;
+    const slots = [
+      ["top", document.querySelector("#app-nav")!],
+      ["bottom", document.querySelector("#app-nav-footer")!],
+    ] as const;
+    slots.forEach(([place, nav]) => {
+      view.querySelector(`[data-nav-slot="${place}"]`)!.appendChild(nav);
+      if (focused && nav.contains(focused)) focused.focus({ preventScroll: true });
+    });
   }
 
   private bindGlobalEvents(): void {
@@ -444,6 +456,12 @@ class MinervaApp {
     outgoing.classList.add("hidden");
 
     incoming.classList.remove("hidden", "is-active");
+    this.notesView.hideFloatingBars();
+    // One sidebar for the user: both views show it or hide it together
+    if (tab === "notes") this.notesView.toggleSidebar(this.calendarView.isSidebarCollapsed());
+    else this.calendarView.toggleSidebar(this.notesView.isSidebarCollapsed());
+    // After showing the sidebar: a hidden one can't take the focus
+    this.mountNav();
     void incoming.offsetWidth;
     incoming.classList.add("is-active");
 
@@ -461,7 +479,7 @@ class MinervaApp {
     const theme = resolveTheme(setting);
     document.documentElement.setAttribute("data-theme", theme);
     if (this.themeToggleBtnEl) {
-      this.themeToggleBtnEl.innerHTML = theme === "dark" ? icons.sunMoon(17) : icons.moon(17);
+      this.themeToggleBtnEl.innerHTML = theme === "dark" ? icons.sunMoon(16) : icons.moon(16);
       this.themeToggleBtnEl.title =
         theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro";
     }
@@ -551,7 +569,8 @@ class MinervaApp {
     tabs.forEach((tab, i) => {
       tab.addEventListener("click", () => select(tab));
       tab.addEventListener("keydown", (e) => {
-        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+        if (step) e.preventDefault();
         if (step) select(tabs[(i + step + tabs.length) % tabs.length]);
       });
     });
@@ -573,14 +592,15 @@ class MinervaApp {
     this.settingsOverlay.innerHTML = `
       <div class="modal-card modal-card-md settings-card">
         <div class="modal-header">
-          <h3>Preferencias de Minerva</h3>
+          <h3>Preferencias</h3>
           <button class="icon-btn-xs" id="set-close" title="Cerrar (Esc)" aria-label="Cerrar">${icons.close(15)}</button>
         </div>
-        <div class="settings-tabs" role="tablist" aria-label="Secciones de preferencias">
-          <button type="button" class="settings-tab" role="tab" id="set-tab-general" aria-controls="set-panel-general" aria-selected="true">General</button>
-          <button type="button" class="settings-tab" role="tab" id="set-tab-editor" aria-controls="set-panel-editor" aria-selected="false" tabindex="-1">Editor</button>
-          <button type="button" class="settings-tab" role="tab" id="set-tab-reminders" aria-controls="set-panel-reminders" aria-selected="false" tabindex="-1">Recordatorios</button>
-          <button type="button" class="settings-tab" role="tab" id="set-tab-data" aria-controls="set-panel-data" aria-selected="false" tabindex="-1">Datos</button>
+        <div class="settings-layout">
+        <div class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="Secciones de preferencias">
+          <button type="button" class="settings-tab" role="tab" id="set-tab-general" aria-controls="set-panel-general" aria-selected="true">${icons.settings(15)} General</button>
+          <button type="button" class="settings-tab" role="tab" id="set-tab-editor" aria-controls="set-panel-editor" aria-selected="false" tabindex="-1">${icons.edit(15)} Editor</button>
+          <button type="button" class="settings-tab" role="tab" id="set-tab-reminders" aria-controls="set-panel-reminders" aria-selected="false" tabindex="-1">${icons.bell(15)} Recordatorios</button>
+          <button type="button" class="settings-tab" role="tab" id="set-tab-data" aria-controls="set-panel-data" aria-selected="false" tabindex="-1">${icons.zipBox(15)} Datos</button>
         </div>
         <div class="settings-panels">
           <div class="modal-body is-active" role="tabpanel" id="set-panel-general" aria-labelledby="set-tab-general">
@@ -690,6 +710,7 @@ class MinervaApp {
             </div>
           </div>
           </div>
+        </div>
         </div>
         <div class="modal-footer">
           <span></span>

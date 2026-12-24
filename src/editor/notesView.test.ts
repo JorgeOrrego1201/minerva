@@ -45,6 +45,26 @@ describe("NotesView: guardado al cambiar de nota", () => {
     document.body.innerHTML = "";
   });
 
+  it("el título va dentro de la página en Estilo Completo y sobre el editor en Básico", async () => {
+    const inPage = () => title().closest("#editor-scroll-wrap") !== null;
+    const crumb = () => root.querySelector("#crumb-title")!.textContent;
+    expect(inPage()).toBe(true);
+    expect(crumb()).toBe("A");
+
+    const plain = await api.createNote({ title: "", contentHtml: "", contentPlain: "x", editorMode: "plain" });
+    await view.openNoteById(plain.id);
+    expect(inPage()).toBe(false);
+    expect(crumb()).toBe("Sin título");
+    typeTitle("Script");
+    expect(crumb()).toBe("Script");
+
+    await view.openNoteById(a.id);
+    expect(inPage()).toBe(true);
+    expect(title().value).toBe("A");
+    await view.flushPendingSave();
+    expect(await api.getNote(plain.id)).toMatchObject({ title: "Script" });
+  });
+
   it("un guardado lento no escribe sobre la nota abierta después", async () => {
     const original = api.updateNote;
     vi.spyOn(api, "updateNote").mockImplementation(async (input) => {

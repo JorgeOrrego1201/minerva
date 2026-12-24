@@ -38,23 +38,27 @@ const LINE_HEIGHT_PRESETS = [
 const PARA_SPACE_PRESETS = [0, 4, 6, 8, 12, 16, 24];
 
 const TEXT_COLORS = [
-  "#0F172A",
-  "#475569",
-  "#DC2626",
-  "#D97706",
-  "#059669",
-  "#2563EB",
-  "#4F46E5",
-  "#BE185D",
+  { value: "#37352F", label: "Negro" },
+  { value: "#787774", label: "Gris" },
+  { value: "#9F6B53", label: "Marrón" },
+  { value: "#D9730D", label: "Naranja" },
+  { value: "#CB912F", label: "Amarillo" },
+  { value: "#448361", label: "Verde" },
+  { value: "#337EA9", label: "Azul" },
+  { value: "#9065B0", label: "Morado" },
+  { value: "#C14C8A", label: "Rosa" },
+  { value: "#D44C47", label: "Rojo" },
 ];
 
 const HIGHLIGHT_COLORS = [
-  "#FEF08A",
-  "#BBF7D0",
-  "#BFDBFE",
-  "#FBCFE8",
-  "#FED7AA",
-  "#DDD6FE",
+  { value: "#FEF08A", label: "Amarillo" },
+  { value: "#FADEC9", label: "Naranja" },
+  { value: "#DBEDDB", label: "Verde" },
+  { value: "#D3E5EF", label: "Azul" },
+  { value: "#E8DEEE", label: "Morado" },
+  { value: "#F5E0E9", label: "Rosa" },
+  { value: "#FFE2DD", label: "Rojo" },
+  { value: "#E3E2E0", label: "Gris" },
 ];
 
 const EXPORT_FORMAT_ITEMS: Array<{ fmt: ExportFormat; badge: string; label: string }> = [
@@ -82,90 +86,92 @@ export function notesShellHtml(): string {
 
   return `
     <div class="notes-layout" id="notes-layout">
-      <aside class="notes-sidebar">
-        <div class="notes-sidebar-header">
-          <button class="btn btn-primary btn-block" id="btn-new-note">
+      <aside class="app-sidebar notes-sidebar">
+        <div data-nav-slot="top"></div>
+        <div class="sidebar-create">
+          <button class="btn btn-primary" id="btn-new-note" title="Nueva nota (Ctrl+N)">
             ${icons.plus(15)} <span>Nueva nota</span>
           </button>
-          <div class="notes-secondary-actions">
-            <button type="button" class="btn-soft-sm" id="btn-open-templates" title="Crear una nota usando una plantilla">
-              ${icons.templates(13)} <span>Plantillas</span>
-            </button>
-            <button type="button" class="btn-soft-sm" id="btn-import-doc" title="Importar archivo .docx, .md, .html o .txt">
-              ${icons.upload(13)} <span>Importar</span>
-            </button>
-          </div>
-          <div class="search-row">
+          <button type="button" class="icon-btn" id="btn-open-templates" title="Crear una nota usando una plantilla" aria-label="Plantillas">${icons.templates(15)}</button>
+          <button type="button" class="icon-btn" id="btn-import-doc" title="Importar archivo .docx, .md, .html o .txt" aria-label="Importar">${icons.upload(15)}</button>
+        </div>
+
+        <div class="sidebar-scroll">
+          <section class="folders-section">
+            <div class="section-header-row">
+              <button type="button" class="section-label section-toggle" data-section-toggle="folders" aria-controls="folder-list">${icons.chevronRightSm(12)} Carpetas</button>
+              <div class="section-row-actions">
+                <button class="icon-btn-xs" id="btn-batch-export" title="Exportar varias notas en lote (.zip)" aria-label="Exportar en lote">${icons.zipBox(14)}</button>
+                <button class="icon-btn-xs" id="btn-add-folder" title="Crear carpeta" aria-label="Crear carpeta">${icons.plus(15)}</button>
+              </div>
+            </div>
+            <div id="folder-list"></div>
+          </section>
+
+          <section class="sidebar-section hidden" id="tags-section">
+            <div class="section-header-row">
+              <button type="button" class="section-label section-toggle" data-section-toggle="tags" aria-controls="tag-list">${icons.chevronRightSm(12)} Etiquetas</button>
+              <button class="btn-link hidden" id="btn-clear-tag">Quitar filtro</button>
+            </div>
+            <div class="tag-chips" id="tag-list"></div>
+          </section>
+
+          <section class="sidebar-section notes-list-section">
+            <div class="section-header-row">
+              <span class="section-label" id="notes-list-heading">Notas</span>
+              <div class="section-row-actions">
+                <button class="btn-link danger-link hidden" id="btn-empty-trash">Vaciar papelera</button>
+                <button type="button" class="icon-btn-xs" id="btn-global-search" title="Buscar en el contenido de todas las notas (Ctrl+Shift+F)" aria-label="Búsqueda global">${icons.searchAll(15)}</button>
+                <button type="button" class="icon-btn-xs" id="btn-toggle-filters" title="Ordenar y filtrar" aria-label="Ordenar y filtrar" aria-expanded="false" aria-controls="notes-filter-bar">${icons.filter(14)}</button>
+              </div>
+            </div>
             <div class="search-box">
-              <span class="search-icon">${icons.search(15)}</span>
-              <input id="notes-search-input" type="search" placeholder="Buscar notas o #etiquetas..." autocomplete="off" />
+              <span class="search-icon">${icons.search(14)}</span>
+              <input id="notes-search-input" type="search" placeholder="Buscar notas o #etiquetas" aria-label="Buscar notas o etiquetas" autocomplete="off" />
             </div>
-            <button type="button" class="icon-btn search-global-btn" id="btn-global-search" title="Búsqueda global con extractos (Ctrl+Shift+F)" aria-label="Búsqueda global">${icons.searchAll(16)}</button>
-          </div>
-        </div>
-
-        <div class="folders-section">
-          <div class="section-header-row">
-            <span class="section-label">Carpetas</span>
-            <div class="section-row-actions">
-              <button class="icon-btn-xs" id="btn-batch-export" title="Exportar varias notas en lote (.zip)">${icons.zipBox(15)}</button>
-              <button class="icon-btn-xs" id="btn-add-folder" title="Crear carpeta">${icons.plus(16)}</button>
+            <div class="notes-filter-bar hidden" id="notes-filter-bar">
+              <label>Ordenar por
+                <select id="notes-sort-select" class="select-compact-xs">
+                  <option value="updated">Recientes</option>
+                  <option value="created">Creación</option>
+                  <option value="title">Título A–Z</option>
+                  <option value="mode">Por estilo</option>
+                </select>
+              </label>
+              <label>Mostrar
+                <select id="notes-filter-select" class="select-compact-xs">
+                  <option value="all">Todas</option>
+                  <option value="rich">Completo</option>
+                  <option value="plain">Básico</option>
+                  <option value="tasks">Con tareas</option>
+                  <option value="encrypted">Cifradas</option>
+                </select>
+              </label>
             </div>
-          </div>
-          <div class="folder-chips" id="folder-list"></div>
+            <div class="notes-list" id="notes-list"></div>
+          </section>
         </div>
 
-        <div class="tags-section hidden" id="tags-section">
-          <div class="section-header-row">
-            <span class="section-label">Etiquetas</span>
-            <button class="btn-link hidden" id="btn-clear-tag">Quitar filtro</button>
-          </div>
-          <div class="tag-chips" id="tag-list"></div>
-        </div>
-
-        <div class="notes-list-section">
-          <div class="section-header-row">
-            <span class="section-label" id="notes-list-heading">Notas</span>
-            <button class="btn-link danger-link hidden" id="btn-empty-trash">Vaciar papelera</button>
-          </div>
-          <div class="notes-filter-bar" id="notes-filter-bar">
-            <select id="notes-sort-select" class="select-compact-xs" title="Ordenar lista de notas" aria-label="Ordenar lista de notas">
-              <option value="updated">Recientes</option>
-              <option value="created">Creación</option>
-              <option value="title">Título A–Z</option>
-              <option value="mode">Por estilo</option>
-            </select>
-            <select id="notes-filter-select" class="select-compact-xs" title="Filtrar notas" aria-label="Filtrar notas">
-              <option value="all">Todas</option>
-              <option value="rich">Completo</option>
-              <option value="plain">Básico</option>
-              <option value="tasks">Con tareas</option>
-              <option value="encrypted">Cifradas</option>
-            </select>
-          </div>
-          <div class="notes-list" id="notes-list"></div>
-        </div>
-
-        <div class="notes-sidebar-footer">
-          <button class="trash-toggle-btn" id="btn-toggle-trash">
-            <span class="trash-toggle-label">${icons.trash(15)} <span>Papelera</span></span>
+        <div class="sidebar-trash">
+          <button class="side-row" id="btn-toggle-trash">
+            ${icons.trash(16)} <span class="side-row-label">Papelera</span>
             <span class="trash-count" id="trash-count-badge">0</span>
           </button>
         </div>
+        <div data-nav-slot="bottom"></div>
       </aside>
 
-      <div class="pane-resizer" id="notes-sidebar-resizer" role="separator" aria-orientation="vertical" title="Arrastra para ajustar el ancho del panel de notas (doble clic para restablecer)"></div>
+      <div class="pane-resizer" id="notes-sidebar-resizer" role="separator" aria-orientation="vertical" title="Arrastra para ajustar el ancho de la barra lateral (doble clic para restablecer)"></div>
 
       <section class="editor-area">
         <div class="editor-empty-state" id="editor-empty-state">
-          <button class="icon-btn empty-sidebar-toggle" data-toggle-notes-sidebar title="Ocultar panel de notas (Ctrl+\\)">${icons.panelLeft(16)}</button>
-          <div class="empty-icon-ring">${icons.notes(28)}</div>
-          <h3>Tu espacio de escritura</h3>
-          <p>Crea una nota en blanco, elige una plantilla o importa documentos .docx, .md, .html o .txt.</p>
+          <button class="icon-btn empty-sidebar-toggle" data-toggle-notes-sidebar title="Ocultar barra lateral (Ctrl+\\)">${icons.panelLeft(16)}</button>
+          <h3>Empieza a escribir</h3>
+          <p>Elige una nota de la lista o crea una nueva.</p>
           <div class="empty-state-actions">
-            <button class="btn btn-primary" id="btn-empty-new-note">${icons.plus(15)} Crear nota</button>
-            <button class="btn btn-ghost" id="btn-empty-templates">${icons.templates(15)} Plantillas</button>
-            <button class="btn btn-ghost" id="btn-empty-import">${icons.upload(15)} Importar</button>
+            <button class="side-row" id="btn-empty-new-note">${icons.plus(16)} <span class="side-row-label">Nota en blanco</span> <span class="side-row-hint">Ctrl N</span></button>
+            <button class="side-row" id="btn-empty-templates">${icons.templates(16)} <span class="side-row-label">Usar una plantilla</span></button>
+            <button class="side-row" id="btn-empty-import">${icons.upload(16)} <span class="side-row-label">Importar un documento</span> <span class="side-row-hint">.docx .md .html .txt</span></button>
           </div>
         </div>
 
@@ -194,10 +200,11 @@ export function notesShellHtml(): string {
           </div>
 
           <div class="editor-topbar">
-            <button class="icon-btn sidebar-toggle-btn" data-toggle-notes-sidebar title="Ocultar panel de notas (Ctrl+\\)">${icons.panelLeft(16)}</button>
-            <input id="note-title-input" class="note-title-input" type="text" placeholder="Sin título..." aria-label="Título de la nota" lang="es" />
+            <button class="icon-btn sidebar-toggle-btn" data-toggle-notes-sidebar title="Ocultar barra lateral (Ctrl+\\)">${icons.panelLeft(16)}</button>
+            <select id="note-folder-select" class="crumb-folder" title="Carpeta de la nota" aria-label="Carpeta"></select>
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <span class="crumb-title" id="crumb-title" aria-hidden="true"></span>
             <div class="editor-topbar-actions">
-              <select id="note-folder-select" class="select-compact" title="Carpeta" aria-label="Carpeta"></select>
               <button class="icon-btn" id="btn-pin-note" title="Fijar nota">${icons.pin(16)}</button>
               <button class="icon-btn" id="btn-lock-note" title="Bloquear en modo solo lectura">${icons.unlock(16)}</button>
               <button class="icon-btn btn-icon-badge" id="btn-toggle-comments" title="Comentarios marginales de la nota">
@@ -355,10 +362,10 @@ export function notesShellHtml(): string {
                 </button>
                 <div class="color-popover hidden" id="text-color-popover">
                   <div class="swatch-grid">
-                    ${TEXT_COLORS.map((c) => `<button class="swatch" data-text-color="${c}" style="background:${c}" title="${c}"></button>`).join("")}
+                    ${TEXT_COLORS.map((c) => `<button class="swatch" data-text-color="${c.value}" style="background:${c.value}" title="${c.label}" aria-label="${c.label}"></button>`).join("")}
                   </div>
                   <div class="popover-footer">
-                    <input type="color" id="custom-text-color" value="#0F172A" title="Color personalizado" />
+                    <input type="color" id="custom-text-color" value="#37352F" title="Color personalizado" />
                     <button class="btn-link" id="reset-text-color">Restablecer</button>
                   </div>
                 </div>
@@ -371,7 +378,7 @@ export function notesShellHtml(): string {
                 </button>
                 <div class="color-popover hidden" id="highlight-color-popover">
                   <div class="swatch-grid">
-                    ${HIGHLIGHT_COLORS.map((c) => `<button class="swatch" data-highlight-color="${c}" style="background:${c}" title="${c}"></button>`).join("")}
+                    ${HIGHLIGHT_COLORS.map((c) => `<button class="swatch" data-highlight-color="${c.value}" style="background:${c.value}" title="${c.label}" aria-label="${c.label}"></button>`).join("")}
                   </div>
                   <div class="popover-footer">
                     <button class="btn-link" id="reset-highlight-color">Quitar resaltado</button>
@@ -595,7 +602,12 @@ export function notesShellHtml(): string {
             <button type="button" class="icon-btn-xs" id="btn-close-find" title="Cerrar (Esc)" aria-label="Cerrar">${icons.close(16)}</button>
           </div>
 
-          <div class="editor-body-row">
+          <!-- Goes into the page of a rich note; stays here for plain and locked ones -->
+          <div class="page-head" id="page-head">
+            <input id="note-title-input" class="note-title-input" type="text" placeholder="Sin título" aria-label="Título de la nota" lang="es" />
+          </div>
+
+          <div class="editor-body-row" id="editor-body-row">
             <aside class="outline-panel hidden" id="outline-panel">
               <div class="outline-header">
                 <span>Esquema</span>

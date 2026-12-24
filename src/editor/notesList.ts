@@ -195,9 +195,13 @@ export class NotesListController {
   }
 
   public markActive(): void {
-    this.listEl.querySelector(".note-card.active")?.classList.remove("active");
+    const old = this.listEl.querySelector(".note-card.active");
+    old?.classList.remove("active");
+    old?.removeAttribute("aria-current");
     const activeId = this.hooks.getActiveNoteId();
-    if (activeId) this.findNoteCard(activeId)?.classList.add("active");
+    const card = activeId ? this.findNoteCard(activeId) : null;
+    card?.classList.add("active");
+    card?.setAttribute("aria-current", "true");
   }
 
   /** Notes of the current view, with its filters and order. */
@@ -262,9 +266,8 @@ export class NotesListController {
     const active = this.hooks.getActiveNoteId() === n.id;
     const folder = n.folderId ? this.hooks.getFolders().find((f) => f.id === n.folderId) : null;
     const snippet = n.isEncrypted
-      ? "Contenido cifrado — haz clic para desbloquear"
+      ? "Contenido cifrado"
       : (n.excerpt || "Sin contenido").slice(0, 88);
-    const noteTags = n.tags.slice(0, 3);
     const modeBadge = n.isEncrypted
       ? `<span class="note-mode-badge note-enc-badge" title="Nota cifrada (Argon2id + AES-256-GCM)">${icons.shieldLock(10)}</span>`
       : n.editorMode === "plain"
@@ -275,20 +278,15 @@ export class NotesListController {
         ? `<span class="lock-inline" title="Solo lectura">${icons.lock(11)}</span>`
         : "";
     return `
-      <div class="note-card ${active ? "active" : ""} ${n.deletedAt ? "trashed-card" : ""}" data-note-id="${n.id}" draggable="${!n.deletedAt}" tabindex="0" role="button">
+      <div class="note-card ${active ? "active" : ""}" data-note-id="${n.id}" draggable="${!n.deletedAt}" tabindex="0" role="button"${active ? ' aria-current="true"' : ""}>
         <div class="note-card-top">
-          <span class="note-card-title">${n.isPinned ? `<span class="pin-inline">${icons.pin(12)}</span>` : ""}${lockIcon}${escapeHtml(n.title || "Sin título")}</span>
+          <span class="note-card-title">${n.isPinned ? `<span class="pin-inline" title="Fijada">${icons.pin(12)}</span>` : ""}${lockIcon}${escapeHtml(n.title || "Sin título")}</span>
           ${modeBadge}
         </div>
-        <p class="note-card-snippet">${escapeHtml(snippet)}</p>
-        ${
-          noteTags.length > 0
-            ? `<div class="note-card-tags">${noteTags.map((t) => `<span class="mini-hash-tag">#${escapeHtml(t)}</span>`).join("")}</div>`
-            : ""
-        }
         <div class="note-card-meta">
-          ${folder ? `<span class="mini-tag"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(folder.name)}</span>` : "<span></span>"}
           <span class="note-date">${escapeHtml(formatRelativeDateEs(n.deletedAt ?? n.updatedAt))}</span>
+          <span class="note-card-snippet">${escapeHtml(snippet)}</span>
+          ${folder ? `<span class="dot" style="background:${escapeHtml(folder.color)}" title="${escapeHtml(folder.name)}"></span><span class="sr-only">Carpeta ${escapeHtml(folder.name)}</span>` : ""}
         </div>
       </div>
     `;
@@ -330,14 +328,29 @@ export class NotesListController {
   }
 
   private bindFilters(): void {
+    const filterBar = this.root.querySelector<HTMLElement>("#notes-filter-bar")!;
+    const filterBtn = this.root.querySelector<HTMLButtonElement>("#btn-toggle-filters")!;
+    filterBtn.addEventListener("click", () => {
+      const open = filterBar.classList.toggle("hidden") === false;
+      filterBtn.setAttribute("aria-expanded", String(open));
+    });
+    // With the bar closed, the button shows that the list is not the usual one
+    const markFilters = () => {
+      const changed = this.sortBy !== "updated" || this.quickFilter !== "all";
+      filterBtn.classList.toggle("active", changed);
+      filterBtn.title = changed ? "Ordenar y filtrar (hay ajustes activos)" : "Ordenar y filtrar";
+    };
+
     const sortSelect = this.root.querySelector<HTMLSelectElement>("#notes-sort-select")!;
     sortSelect.addEventListener("change", () => {
       this.sortBy = sortSelect.value as SortBy;
+      markFilters();
       this.render();
     });
     const filterSelect = this.root.querySelector<HTMLSelectElement>("#notes-filter-select")!;
     filterSelect.addEventListener("change", () => {
       this.quickFilter = filterSelect.value as QuickFilter;
+      markFilters();
       this.render();
     });
     this.root.querySelector("#btn-clear-tag")!.addEventListener("click", () => {
