@@ -2,16 +2,13 @@ pub mod models;
 mod recurrence;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use base64::Engine;
 use chrono::{Datelike, Duration, Local, NaiveDateTime};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction};
 use uuid::Uuid;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
 
 use crate::crypto;
 
@@ -19,7 +16,7 @@ use self::recurrence::Series;
 use self::models::{
     AppSettings, AttachmentInfo, BackupSnapshot, CreateCommentInput, CreateEventInput,
     CreateNoteInput, CreateTemplateInput, DataInfo, DecryptedNoteContent, Folder, GlobalSearchHit,
-    Note, NoteComment, NoteSnapshot, NoteTemplate, ReminderEvent, UpdateEncryptedNoteInput,
+    ExportedNote, Note, NoteComment, NoteSnapshot, NoteTemplate, ReminderEvent, UpdateEncryptedNoteInput,
     UpdateEventInput, UpdateNoteInput, WindowGeometry,
 };
 
@@ -50,6 +47,17 @@ fn day_of_month(iso: &str) -> Result<i64, String> {
         .ok_or_else(|| "La fecha/hora de inicio tiene un formato inválido".to_string())
 }
 
+/// Groups the writes of one operation: without `commit`, all of them are undone.
+fn begin(conn: &mut Connection) -> Result<Transaction<'_>, String> {
+    conn.transaction()
+        .map_err(|e| format!("No se pudo iniciar la operación: {e}"))
+}
+
+fn commit(tx: Transaction<'_>) -> Result<(), String> {
+    tx.commit()
+        .map_err(|e| format!("No se pudieron guardar los cambios: {e}"))
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
     db_path: Option<PathBuf>,
@@ -61,17 +69,97 @@ impl Database {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("No se pudo crear el directorio de datos: {e}"))?;
         }
-        let conn = Connection::open(path)
-            .map_err(|e| format!("No se pudo abrir la base de datos SQLite: {e}"))?;
-        let db = Self {
-            conn: Mutex::new(conn),
-            db_path: Some(path.to_path_buf()),
-        };
-        db.init_schema()?;
-        db.seed_if_empty()?;
+        let db = Self::connect(path)?;
+        if db.init_schema()? {
+            db.seed_welcome_content()?;
+        }
         let _ = db.migrate_inline_base64_images();
         let _ = db.backfill_attachment_links();
         Ok(db)
+    }
+
+    /// Opens a database that belongs to the user, such as a backup, without adding example notes.
+    pub fn open_without_seed(path: &Path) -> Result<Self, String> {
+        let db = Self::connect(path)?;
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn connect(path: &Path) -> Result<Self, String> {
+        let conn = Connection::open(path)
+            .map_err(|e| format!("No se pudo abrir la base de datos SQLite: {e}"))?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            db_path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// Checks that a file from outside is an intact Minerva database this version can open.
+    pub fn check_file(path: &Path) -> Result<(), String> {
+        let damaged = |e: rusqlite::Error| format!("La base de datos del respaldo está dañada: {e}");
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(damaged)?;
+        conn.pragma_update(None, "trusted_schema", false).map_err(damaged)?;
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+            .map_err(damaged)?;
+        if integrity != "ok" {
+            return Err("La base de datos del respaldo está dañada".into());
+        }
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(damaged)?;
+        if version > SCHEMA_VERSION {
+            return Err("El respaldo se creó con una versión más reciente de Minerva. Actualiza la aplicación para restaurarlo.".into());
+        }
+        // Minerva has no triggers or views; in a tampered file they would run with its queries
+        let (tables, code): (i64, i64) = conn
+            .query_row(
+                "SELECT COALESCE(SUM(type = 'table' AND name IN ('notes', 'folders', 'settings')), 0),
+                        COALESCE(SUM(type IN ('trigger', 'view')), 0)
+                 FROM sqlite_master",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(damaged)?;
+        if tables != 3 || code != 0 {
+            return Err("El archivo no es una base de datos de Minerva".into());
+        }
+        Ok(())
+    }
+
+    /// Drops the settings of a backup that only make sense on the computer that created it.
+    /// Returns the hash of every attachment it uses.
+    pub fn prepare_for_this_computer(&self) -> Result<Vec<String>, String> {
+        let export_dir = self.get_settings()?.export_dir;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM settings WHERE key = 'window_geometry'", [])
+            .map_err(|e| e.to_string())?;
+        if export_dir.is_some_and(|dir| !Path::new(&dir).is_dir()) {
+            conn.execute("DELETE FROM settings WHERE key = 'export_dir'", [])
+                .map_err(|e| e.to_string())?;
+        }
+        let mut stmt = conn
+            .prepare("SELECT hash_sha256 FROM attachments")
+            .map_err(|e| e.to_string())?;
+        let hashes = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<String>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(hashes)
+    }
+
+    /// Closes the database leaving everything in the main file, without `-wal` or `-shm`.
+    pub fn close_as_single_file(self) -> Result<(), String> {
+        let conn = self.conn.into_inner().map_err(|e| e.to_string())?;
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if mode != "delete" {
+            return Err("No se pudo cerrar la base de datos del respaldo".into());
+        }
+        conn.close().map_err(|(_, e)| e.to_string())
     }
 
     #[cfg(test)]
@@ -81,18 +169,6 @@ impl Database {
         let db = Self {
             conn: Mutex::new(conn),
             db_path: None,
-        };
-        db.init_schema()?;
-        Ok(db)
-    }
-
-    #[cfg(test)]
-    pub fn open_in_temp_dir(path: &Path) -> Result<Self, String> {
-        let conn = Connection::open(path)
-            .map_err(|e| format!("Error abriendo SQLite temporal: {e}"))?;
-        let db = Self {
-            conn: Mutex::new(conn),
-            db_path: Some(path.to_path_buf()),
         };
         db.init_schema()?;
         Ok(db)
@@ -109,20 +185,36 @@ impl Database {
     }
 
     /// Brings the schema up to `SCHEMA_VERSION`, copying existing data to `backups/` first.
-    fn init_schema(&self) -> Result<(), String> {
+    /// Returns whether the database is new.
+    fn init_schema(&self) -> Result<bool, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(|e| format!("No se pudo leer la versión de la base de datos: {e}"))?;
+            .map_err(|e| match e.sqlite_error_code() {
+                Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt) => {
+                    "El archivo de datos está dañado.".to_string()
+                }
+                _ => format!("No se pudo leer la base de datos: {e}"),
+            })?;
         if version > SCHEMA_VERSION {
             return Err("La base de datos se creó con una versión más reciente de Minerva. Actualiza la aplicación para abrirla.".into());
         }
+
+        let is_new = !conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?;
 
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
             .map_err(|e| format!("Error configurando SQLite: {e}"))?;
 
         if version < SCHEMA_VERSION {
-            self.backup_before_migration_locked(&conn, version)?;
+            if !is_new {
+                self.backup_before_migration_locked(&conn, version)?;
+            }
             let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
             Self::run_migrations(&tx, version)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -131,24 +223,15 @@ impl Database {
                 .map_err(|e| format!("Error confirmando la migración: {e}"))?;
         }
 
-        self.seed_builtin_templates_locked(&conn)
+        self.seed_builtin_templates_locked(&conn)?;
+        Ok(is_new)
     }
 
-    /// Does nothing for a database without data. If the copy fails, the migration must not run.
+    /// If the copy fails, the migration must not run.
     fn backup_before_migration_locked(&self, conn: &Connection, version: i64) -> Result<(), String> {
         let Some(dir) = self.data_dir() else {
             return Ok(());
         };
-        let has_data: bool = conn
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if !has_data {
-            return Ok(());
-        }
         let backups_dir = dir.join("backups");
         std::fs::create_dir_all(&backups_dir)
             .map_err(|e| format!("No se pudo crear la carpeta de respaldos: {e}"))?;
@@ -481,48 +564,41 @@ impl Database {
         Ok(())
     }
 
-    fn seed_if_empty(&self) -> Result<(), String> {
-        let folder_count: i64 = {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
-            conn.query_row("SELECT COUNT(*) FROM folders", [], |row| row.get(0))
-                .map_err(|e| e.to_string())?
-        };
+    /// Example folders, note and reminder for a new database.
+    fn seed_welcome_content(&self) -> Result<(), String> {
+        let personal = self.create_folder("Personal".into(), "#2563EB".into(), None)?;
+        let _trabajo = self.create_folder("Trabajo".into(), "#059669".into(), None)?;
+        let _ideas = self.create_folder("Ideas".into(), "#D97706".into(), None)?;
 
-        if folder_count == 0 {
-            let personal = self.create_folder("Personal".into(), "#2563EB".into(), None)?;
-            let _trabajo = self.create_folder("Trabajo".into(), "#059669".into(), None)?;
-            let _ideas = self.create_folder("Ideas".into(), "#D97706".into(), None)?;
+        let welcome_html = r#"<h1>Bienvenido a Minerva</h1><p>Tu espacio minimalista y ligero para <strong>escribir notas con formato profesional</strong> y <em>organizar recordatorios</em> con calendario y alertas nativas.</p><h2>Novedades que puedes probar ahora</h2><ul><li><p>Escribe <code>/</code> en una línea vacía para insertar encabezados, listas, tablas, citas o bloques de código con resaltado.</p></li><li><p>Organiza con carpetas, usa <code>#etiquetas</code> (como #guia) y conecta ideas con enlaces internos <code>[[Nota]]</code>.</p></li><li><p>Exporta tus notas a <strong>Word (.docx)</strong>, <strong>LibreOffice (.odt)</strong>, <strong>PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong> o <strong>TXT</strong> directamente a <code>Documentos\Minerva</code>, o importa documentos existentes.</p></li><li><p>Crea notas desde <strong>Plantillas</strong>, consulta el <strong>Esquema</strong> o recupera cambios anteriores en el <strong>Historial de versiones</strong>.</p></li></ul><ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Instalar Minerva con motor nativo Rust</p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Haz clic en el icono de calendario a la derecha para agendar esta tarea</p></div></li></ul><p>Pulsa <code>F1</code> en cualquier momento para ver todos los atajos de teclado.</p>"#.to_string();
+        let welcome_plain = "Bienvenido a Minerva. Tu espacio minimalista y ligero para escribir notas con formato profesional y organizar recordatorios con calendario y alertas nativas. #guia".to_string();
 
-            let welcome_html = r#"<h1>Bienvenido a Minerva</h1><p>Tu espacio minimalista y ligero para <strong>escribir notas con formato profesional</strong> y <em>organizar recordatorios</em> con calendario y alertas nativas.</p><h2>Novedades que puedes probar ahora</h2><ul><li><p>Escribe <code>/</code> en una línea vacía para insertar encabezados, listas, tablas, citas o bloques de código con resaltado.</p></li><li><p>Organiza con carpetas, usa <code>#etiquetas</code> (como #guia) y conecta ideas con enlaces internos <code>[[Nota]]</code>.</p></li><li><p>Exporta tus notas a <strong>Word (.docx)</strong>, <strong>LibreOffice (.odt)</strong>, <strong>PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong> o <strong>TXT</strong> directamente a <code>Documentos\Minerva</code>, o importa documentos existentes.</p></li><li><p>Crea notas desde <strong>Plantillas</strong>, consulta el <strong>Esquema</strong> o recupera cambios anteriores en el <strong>Historial de versiones</strong>.</p></li></ul><ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Instalar Minerva con motor nativo Rust</p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Haz clic en el icono de calendario a la derecha para agendar esta tarea</p></div></li></ul><p>Pulsa <code>F1</code> en cualquier momento para ver todos los atajos de teclado.</p>"#.to_string();
-            let welcome_plain = "Bienvenido a Minerva. Tu espacio minimalista y ligero para escribir notas con formato profesional y organizar recordatorios con calendario y alertas nativas. #guia".to_string();
+        let note = self.create_note(CreateNoteInput {
+            folder_id: Some(personal.id),
+            title: Some("Guía rápida de Minerva".into()),
+            content_html: Some(welcome_html),
+            content_plain: Some(welcome_plain),
+            editor_mode: Some("rich".into()),
+            plain_language: None,
+        })?;
 
-            let note = self.create_note(CreateNoteInput {
-                folder_id: Some(personal.id),
-                title: Some("Guía rápida de Minerva".into()),
-                content_html: Some(welcome_html),
-                content_plain: Some(welcome_plain),
-                editor_mode: Some("rich".into()),
-                plain_language: None,
-            })?;
-
-            let now = Local::now().naive_local();
-            let start = (now + Duration::hours(2)).format(DATETIME_FMT).to_string();
-            let end = (now + Duration::hours(3)).format(DATETIME_FMT).to_string();
-            let _ = self.create_event(CreateEventInput {
-                title: "Revisar mis notas en Minerva".into(),
-                description: Some(
-                    "Ejemplo de recordatorio con alerta nativa 15 minutos antes.".into(),
-                ),
-                start_at: start,
-                end_at: end,
-                all_day: false,
-                color: Some("#2563EB".into()),
-                category: Some("Personal".into()),
-                recurrence_rule: Some("NONE".into()),
-                remind_before_minutes: Some(15),
-                linked_note_id: Some(note.id),
-            });
-        }
+        let now = Local::now().naive_local();
+        let start = (now + Duration::hours(2)).format(DATETIME_FMT).to_string();
+        let end = (now + Duration::hours(3)).format(DATETIME_FMT).to_string();
+        let _ = self.create_event(CreateEventInput {
+            title: "Revisar mis notas en Minerva".into(),
+            description: Some(
+                "Ejemplo de recordatorio con alerta nativa 15 minutos antes.".into(),
+            ),
+            start_at: start,
+            end_at: end,
+            all_day: false,
+            color: Some("#2563EB".into()),
+            category: Some("Personal".into()),
+            recurrence_rule: Some("NONE".into()),
+            remind_before_minutes: Some(15),
+            linked_note_id: Some(note.id),
+        });
         Ok(())
     }
 
@@ -841,7 +917,8 @@ impl Database {
             created_at: now.clone(),
             updated_at: now,
         };
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         conn.execute(
             "INSERT INTO notes (id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, 0, 0, NULL, ?8, ?9)",
@@ -867,6 +944,7 @@ impl Database {
 
         link_html_attachments_locked(&conn, &note.id, &note.content_html)?;
 
+        commit(conn)?;
         Ok(note)
     }
 
@@ -887,7 +965,8 @@ impl Database {
             .map(ToString::to_string);
         let locked_opt = input.is_locked.map(|b| if b { 1i64 } else { 0i64 });
 
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         let is_enc: i64 = conn
             .query_row(
                 "SELECT is_encrypted FROM notes WHERE id = ?1",
@@ -936,12 +1015,15 @@ impl Database {
 
         link_html_attachments_locked(&conn, &input.id, &input.content_html)?;
 
-        conn.query_row(
+        let note = conn
+            .query_row(
             "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
             params![input.id],
             map_note,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        commit(conn)?;
+        Ok(note)
     }
 
     /// Changes only the folder, so it also works on encrypted and read-only notes.
@@ -1012,7 +1094,8 @@ impl Database {
         if password.len() < 4 {
             return Err("Usa una contraseña de al menos 4 caracteres".into());
         }
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         let note = conn
             .query_row(
                 "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
@@ -1055,12 +1138,15 @@ impl Database {
         conn.execute("DELETE FROM note_snapshots WHERE note_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
 
-        conn.query_row(
+        let note = conn
+            .query_row(
             "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
             params![id],
             map_note,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        commit(conn)?;
+        Ok(note)
     }
 
     pub fn decrypt_note_view(
@@ -1092,7 +1178,8 @@ impl Database {
     }
 
     pub fn update_encrypted_note(&self, input: UpdateEncryptedNoteInput) -> Result<Note, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         let row: Option<(String, i64, Option<String>, Option<String>)> = conn
             .query_row(
                 "SELECT content_html, is_encrypted, crypto_salt, crypto_nonce FROM notes WHERE id = ?1",
@@ -1168,18 +1255,22 @@ impl Database {
 
         link_html_attachments_locked(&conn, &input.id, &input.content_html)?;
 
-        conn.query_row(
+        let note = conn
+            .query_row(
             "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
             params![input.id],
             map_note,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        commit(conn)?;
+        Ok(note)
     }
 
     pub fn remove_note_encryption(&self, id: &str, password: &str) -> Result<Note, String> {
         let dec = self.decrypt_note_view(id, password)?;
         let now = now_local_str();
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
 
         conn.execute(
             "UPDATE notes SET
@@ -1214,6 +1305,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
 
+        commit(conn)?;
         Ok(note)
     }
 
@@ -1245,6 +1337,9 @@ impl Database {
             mime_type.trim().to_string()
         };
 
+        // Locked before writing: the orphan cleanup could delete the file before its row exists
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         if let Some(dir) = self.attachments_dir() {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("No se pudo crear la carpeta attachments: {e}"))?;
@@ -1257,7 +1352,6 @@ impl Database {
 
         let now = now_local_str();
         let size_bytes = bytes.len() as u64;
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT OR IGNORE INTO attachments (hash_sha256, mime_type, original_name, size_bytes, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1272,6 +1366,7 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        commit(conn)?;
         Ok(AttachmentInfo {
             asset_url: format!("http://minerva-asset.localhost/{hash}"),
             hash_sha256: hash,
@@ -1501,8 +1596,8 @@ impl Database {
 
     /// Deletes attachments no note is linked to, except those still used by a template.
     pub fn cleanup_orphan_attachments(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let orphans: Vec<String> = {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
             let mut stmt = conn
                 .prepare(
                     "SELECT a.hash_sha256 FROM attachments a
@@ -1533,64 +1628,19 @@ impl Database {
         Ok(orphans.len())
     }
 
-    pub fn create_full_backup_zip(&self) -> Result<String, String> {
-        let Some(dir) = self.data_dir() else {
-            return Err("No hay ruta física de base de datos disponible".into());
-        };
-        let backups_dir = dir.join("backups");
-        std::fs::create_dir_all(&backups_dir)
-            .map_err(|e| format!("No se pudo crear la carpeta de respaldos: {e}"))?;
-
-        let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let tmp_db = backups_dir.join(format!(".tmp-minerva-{stamp}.db"));
-        let tmp_db_str = tmp_db.to_string_lossy().to_string();
-        {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
-            conn.execute("VACUUM INTO ?1", params![tmp_db_str])
-                .map_err(|e| format!("Error creando instantánea SQLite: {e}"))?;
-        }
-
-        let zip_path = backups_dir.join(format!("minerva-full-backup-{stamp}.zip"));
-        let file = std::fs::File::create(&zip_path)
-            .map_err(|e| format!("No se pudo crear el archivo .zip de respaldo: {e}"))?;
-        let mut zip = ZipWriter::new(file);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-        let db_bytes = std::fs::read(&tmp_db)
-            .map_err(|e| format!("Error leyendo instantánea temporal: {e}"))?;
-        zip.start_file("minerva.db", opts)
-            .map_err(|e| e.to_string())?;
-        zip.write_all(&db_bytes).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&tmp_db);
-
-        if let Some(att_dir) = self.attachments_dir() {
-            if att_dir.exists() {
-                if let Ok(entries) = std::fs::read_dir(&att_dir) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if p.is_file() {
-                            if let (Some(fname), Ok(bytes)) =
-                                (p.file_name().and_then(|s| s.to_str()), std::fs::read(&p))
-                            {
-                                let entry_name = format!("attachments/{fname}");
-                                zip.start_file(entry_name, opts)
-                                    .map_err(|e| e.to_string())?;
-                                zip.write_all(&bytes).map_err(|e| e.to_string())?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        zip.finish().map_err(|e| e.to_string())?;
-        Ok(zip_path.to_string_lossy().to_string())
+    /// Writes a consistent copy of the database to a new file.
+    pub fn copy_to(&self, target: &Path) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("VACUUM INTO ?1", params![target.to_string_lossy()])
+            .map_err(|e| format!("Error copiando la base de datos: {e}"))?;
+        Ok(())
     }
 
     /// Soft-deletes a note (moves it to Trash) and removes it from FTS search index.
     pub fn delete_note(&self, id: &str) -> Result<(), String> {
         let now = now_local_str();
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         conn.execute(
@@ -1598,13 +1648,15 @@ impl Database {
             params![now, id],
         )
         .map_err(|e| e.to_string())?;
+        commit(conn)?;
         Ok(())
     }
 
     /// Restores a note from Trash and re-indexes it in FTS5.
     pub fn restore_note(&self, id: &str) -> Result<Note, String> {
         let now = now_local_str();
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         conn.execute(
             "UPDATE notes SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2",
             params![now, id],
@@ -1629,17 +1681,20 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
 
+        commit(conn)?;
         Ok(note)
     }
 
     /// Permanently removes a single note from SQLite.
     pub fn purge_note(&self, id: &str) -> Result<(), String> {
         {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+            let conn = begin(&mut guard)?;
             conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
                 .map_err(|e| e.to_string())?;
             conn.execute("DELETE FROM notes WHERE id = ?1", params![id])
                 .map_err(|e| e.to_string())?;
+            commit(conn)?;
         }
         let _ = self.cleanup_orphan_attachments();
         Ok(())
@@ -1648,14 +1703,18 @@ impl Database {
     /// Permanently deletes all notes currently in Trash.
     pub fn empty_trash(&self) -> Result<usize, String> {
         let deleted = {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+            let conn = begin(&mut guard)?;
             conn.execute(
                 "DELETE FROM notes_fts WHERE note_id IN (SELECT id FROM notes WHERE deleted_at IS NOT NULL)",
                 [],
             )
             .map_err(|e| e.to_string())?;
-            conn.execute("DELETE FROM notes WHERE deleted_at IS NOT NULL", [])
-                .map_err(|e| e.to_string())?
+            let deleted = conn
+                .execute("DELETE FROM notes WHERE deleted_at IS NOT NULL", [])
+                .map_err(|e| e.to_string())?;
+            commit(conn)?;
+            deleted
         };
         let _ = self.cleanup_orphan_attachments();
         Ok(deleted)
@@ -2232,7 +2291,8 @@ impl Database {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         let pairs = [
             ("theme", settings.theme.clone()),
             (
@@ -2275,6 +2335,7 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
+        commit(conn)?;
         Ok(settings)
     }
 
@@ -2303,7 +2364,8 @@ impl Database {
         note_id: &str,
         reason: Option<String>,
     ) -> Result<NoteSnapshot, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         let note = conn
             .query_row(
                 "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
@@ -2382,11 +2444,13 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        commit(conn)?;
         Ok(snap)
     }
 
     pub fn restore_note_snapshot(&self, snapshot_id: &str) -> Result<Note, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
         let snap = conn
             .query_row(
                 "SELECT id, note_id, title, content_html, content_plain, word_count, reason, created_at
@@ -2411,7 +2475,7 @@ impl Database {
         {
             if current.title != snap.title || current.content_html != snap.content_html {
                 let wc = current.content_plain.split_whitespace().count() as i64;
-                let _ = conn.execute(
+                conn.execute(
                     "INSERT INTO note_snapshots (id, note_id, title, content_html, content_plain, word_count, reason, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pre-restore', ?7)",
                     params![
@@ -2423,7 +2487,8 @@ impl Database {
                         wc,
                         now_local_str()
                     ],
-                );
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
 
@@ -2444,13 +2509,16 @@ impl Database {
 
         link_html_attachments_locked(&conn, &snap.note_id, &snap.content_html)?;
 
-        conn.query_row(
+        let note = conn
+            .query_row(
             "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
              FROM notes WHERE id = ?1",
             params![snap.note_id],
             map_note,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        commit(conn)?;
+        Ok(note)
     }
 
     pub fn delete_note_snapshot(&self, snapshot_id: &str) -> Result<(), String> {
@@ -2604,6 +2672,7 @@ impl Database {
             notes_count,
             trashed_notes_count,
             events_count,
+            last_auto_backup: self.data_dir().and_then(|d| crate::backup::last_automatic(&d)),
         })
     }
 
@@ -2616,12 +2685,18 @@ impl Database {
             let conn = self.conn.lock().map_err(|e| e.to_string())?;
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
+                    "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at, crypto_salt, crypto_nonce
                      FROM notes ORDER BY updated_at DESC",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map([], map_note)
+                .query_map([], |r| {
+                    Ok(ExportedNote {
+                        note: map_note(r)?,
+                        crypto_salt: r.get(13)?,
+                        crypto_nonce: r.get(14)?,
+                    })
+                })
                 .map_err(|e| e.to_string())?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?;
@@ -2649,13 +2724,8 @@ impl Database {
 
         let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
         let target = backups_dir.join(format!("minerva-backup-{stamp}.db"));
-        let target_str = target.to_string_lossy().to_string();
-
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("VACUUM INTO ?1", params![target_str])
-            .map_err(|e| format!("Error creando copia de seguridad SQLite: {e}"))?;
-
-        Ok(target_str)
+        self.copy_to(&target)?;
+        Ok(target.to_string_lossy().to_string())
     }
 }
 
@@ -3284,7 +3354,7 @@ mod tests {
         let tmp_dir = std::env::temp_dir().join(format!("minerva-att-test-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db_path = tmp_dir.join("test.db");
-        let db = Database::open_in_temp_dir(&db_path).unwrap();
+        let db = Database::open_without_seed(&db_path).unwrap();
 
         let n1 = db
             .create_note(CreateNoteInput {
@@ -3327,7 +3397,7 @@ mod tests {
     fn temp_db(tag: &str) -> (PathBuf, Database) {
         let dir = std::env::temp_dir().join(format!("minerva-{tag}-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let db = Database::open_in_temp_dir(&dir.join("test.db")).unwrap();
+        let db = Database::open_without_seed(&dir.join("test.db")).unwrap();
         (dir, db)
     }
 
@@ -3719,6 +3789,76 @@ mod tests {
         let db = Database::open(&dir.join("test.db")).unwrap();
         db.purge_note(&original.id).unwrap();
         assert!(db.resolve_attachment_bytes(&att.hash_sha256).is_ok());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Without the search table, the last writes of each operation fail.
+    #[test]
+    fn test_failed_operations_leave_no_half_written_data() {
+        let db = Database::open_in_memory().unwrap();
+        let note = note_with_html(&db, "<p>original</p>");
+        let snap = db.create_note_snapshot(&note.id, Some("manual".into())).unwrap();
+        db.conn.lock().unwrap().execute_batch("DROP TABLE notes_fts").unwrap();
+
+        assert!(db
+            .create_note(CreateNoteInput {
+                folder_id: None,
+                title: Some("Otra".into()),
+                content_html: None,
+                content_plain: None,
+                editor_mode: None,
+                plain_language: None,
+            })
+            .is_err());
+        assert!(db.encrypt_note(&note.id, "contraseña larga").is_err());
+        assert!(db.delete_note(&note.id).is_err());
+        assert!(db.purge_note(&note.id).is_err());
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE notes SET content_html = '<p>nuevo</p>'", [])
+            .unwrap();
+        assert!(db.restore_note_snapshot(&snap.id).is_err());
+
+        let notes = db.list_notes(None, None).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].is_encrypted);
+        assert_eq!(notes[0].content_html, "<p>nuevo</p>");
+        assert_eq!(db.list_note_snapshots(&note.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_json_export_can_decrypt_notes() {
+        let db = Database::open_in_memory().unwrap();
+        let note = note_with_html(&db, "<p>secreto</p>");
+        db.encrypt_note(&note.id, "contraseña larga").unwrap();
+        let json = serde_json::to_value(db.export_backup_json().unwrap()).unwrap();
+        let exported = &json["notes"][0];
+        let field = |name: &str| exported[name].as_str().unwrap().to_string();
+        let (html, _) = crypto::decrypt_note_content(
+            "contraseña larga",
+            &field("cryptoSalt"),
+            &field("cryptoNonce"),
+            &field("contentHtml"),
+        )
+        .unwrap();
+        assert_eq!(html, "<p>secreto</p>");
+    }
+
+    #[test]
+    fn test_welcome_note_is_only_added_to_a_new_database() {
+        let dir = std::env::temp_dir().join(format!("minerva-seed-{}", Uuid::new_v4()));
+        let path = dir.join("test.db");
+        let db = Database::open(&path).unwrap();
+        for folder in db.list_folders().unwrap() {
+            db.delete_folder(&folder.id).unwrap();
+        }
+        assert_eq!(db.list_notes(None, None).unwrap().len(), 1);
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.list_notes(None, None).unwrap().len(), 1);
+        assert!(db.list_folders().unwrap().is_empty());
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

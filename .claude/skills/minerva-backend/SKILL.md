@@ -5,7 +5,7 @@ description: Backend Rust de Minerva y su contrato con TypeScript. Usar al crear
 
 # Backend, base de datos e IPC
 
-Archivos: `src-tauri/src/{lib,commands,crypto}.rs`, `src-tauri/src/db/{mod,models}.rs`, `src/api.ts`, `src/types.ts`.
+Archivos: `src-tauri/src/{lib,commands,crypto,backup,startup_error}.rs`, `src-tauri/src/db/{mod,models}.rs`, `src/api.ts`, `src/types.ts`.
 
 `commands.rs` es una capa fina: la lógica y la validación viven en métodos de `Database` (`db/mod.rs`), que se pueden probar sin Tauri. Todo devuelve `Result<T, String>` con el error en español, porque ese texto llega tal cual al toast del usuario.
 
@@ -73,7 +73,19 @@ El estado puramente visual (anchos de panel, pestañas abiertas) va en `localSto
 
 **Snapshots.** Máximo 40 por nota. Los `auto` idénticos al último se omiten.
 
-**Respaldos.** `create_full_backup_zip` incluye base y adjuntos. `export_backup_json` solo lleva carpetas, notas, eventos y ajustes: si añades datos de usuario, decide si deben entrar.
+**Escrituras.** Una operación con varias escrituras va en una transacción: `let conn = begin(&mut guard)?` y `commit(conn)?` antes de devolver. Sin `commit`, se deshace todo.
+
+## Respaldo y restauración (`backup.rs`)
+
+- `create_zip` guarda la base y los adjuntos. Las copias automáticas (`minerva-auto-*.zip`, una al día) conservan las 7 últimas; el borrado solo reconoce ese nombre exacto.
+- `export_backup_json` es una exportación de datos, no un respaldo: no lleva historial, comentarios, plantillas ni adjuntos.
+- Restaurar tiene dos mitades. `prepare_restore` valida y migra el archivo en `restore-staging/`, sin tocar los datos; `confirm_restore` lo deja en `restore-pending/` y la app se reinicia. `open_with_restore` hace el cambio **antes** de abrir la base.
+- El cambio anota cada fase en `restore-state.json` para continuar o deshacerse si se corta. Un paso nuevo debe poder repetirse y tener su prueba de interrupción. Nada puede abrir la base antes de `open_with_restore`.
+- Los datos sustituidos quedan en `backups/antes-de-restaurar-*`, y se restauran eligiendo su `minerva.db`.
+- Un archivo de datos nuevo en `<datos>` debe entrar en `create_zip`, en la lista permitida de `extract_zip` y en `data_items`.
+- La base no debe tener *triggers* ni vistas: `check_file` rechaza los respaldos que los tengan.
+
+La ventana principal se crea en `setup` (`create: false` en `tauri.conf.json`), cuando la base ya está abierta. Si no abre, `startup_error.rs` muestra un diálogo nativo.
 
 ## Seguridad
 

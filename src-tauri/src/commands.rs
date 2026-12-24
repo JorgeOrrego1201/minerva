@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use tauri::{AppHandle, Manager, State};
@@ -13,12 +13,15 @@ use crate::db::models::{
     GlobalSearchHit, ImportedDocument, Note, NoteComment, NoteSnapshot, NoteTemplate,
     ReminderEvent, UpdateEncryptedNoteInput, UpdateEventInput, UpdateNoteInput,
 };
+use crate::backup::{self, BackupInfo, RestoreOutcome};
 use crate::db::Database;
 use crate::export;
 use crate::import_doc;
 
 pub struct AppState {
     pub db: Arc<Database>,
+    /// Result of a restore applied on this start, until the interface reports it.
+    pub restore_outcome: Mutex<Option<RestoreOutcome>>,
 }
 
 /// Answers to `quit::request_quit`: the interface has saved everything, or needs the user first.
@@ -280,8 +283,40 @@ pub fn open_attachment_in_os(
 }
 
 #[tauri::command]
-pub fn create_full_backup_zip(state: State<'_, AppState>) -> Result<String, String> {
-    state.db.create_full_backup_zip()
+pub async fn create_full_backup_zip(state: State<'_, AppState>) -> Result<String, String> {
+    backup::create_zip(&state.db, "minerva-full-backup-").map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Checks a backup and describes it. The data doesn't change until `apply_restore`.
+#[tauri::command]
+pub async fn prepare_restore(state: State<'_, AppState>, path: String) -> Result<BackupInfo, String> {
+    backup::prepare_restore(&data_dir(&state)?, &PathBuf::from(path))
+}
+
+#[tauri::command]
+pub async fn cancel_restore(state: State<'_, AppState>) -> Result<(), String> {
+    backup::cancel_restore(&data_dir(&state)?);
+    Ok(())
+}
+
+/// Restarts the app to replace the data. The interface must have saved everything before.
+#[tauri::command]
+pub async fn apply_restore(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    backup::confirm_restore(&data_dir(&state)?)?;
+    app.request_restart();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn take_restore_outcome(state: State<'_, AppState>) -> Option<RestoreOutcome> {
+    state.restore_outcome.lock().ok()?.take()
+}
+
+fn data_dir(state: &State<'_, AppState>) -> Result<PathBuf, String> {
+    state
+        .db
+        .data_dir()
+        .ok_or_else(|| "No se encontró el directorio de datos".into())
 }
 
 #[tauri::command]
@@ -366,7 +401,7 @@ pub fn export_backup_json(state: State<'_, AppState>) -> Result<BackupSnapshot, 
 }
 
 #[tauri::command]
-pub fn create_sqlite_backup(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn create_sqlite_backup(state: State<'_, AppState>) -> Result<String, String> {
     state.db.create_sqlite_backup()
 }
 
@@ -551,7 +586,7 @@ pub fn reveal_in_folder(path: String) -> Result<(), String> {
     Ok(())
 }
 
-fn open_path_in_os(p: &PathBuf) -> Result<(), String> {
+pub fn open_path_in_os(p: &PathBuf) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("explorer")

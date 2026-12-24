@@ -221,13 +221,31 @@ export interface DataInfo {
   notesCount: number;
   trashedNotesCount: number;
   eventsCount: number;
+  lastAutoBackup: string | null;
+}
+
+/** A backup that passed every check, before restoring it. */
+export interface BackupInfo {
+  fileName: string;
+  createdAt: string;
+  notesCount: number;
+  trashedNotesCount: number;
+  eventsCount: number;
+  includesAttachments: boolean;
+  missingAttachments: number;
+}
+
+/** `detail` is the folder with the replaced data, or the error. */
+export interface RestoreOutcome {
+  status: "restored" | "failed";
+  detail: string;
 }
 
 export interface BackupSnapshot {
   exportedAt: string;
   appVersion: string;
   folders: Folder[];
-  notes: Note[];
+  notes: Array<Note & { cryptoSalt: string | null; cryptoNonce: string | null }>;
   events: ReminderEvent[];
   settings: AppSettings;
 }

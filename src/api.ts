@@ -4,6 +4,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import type {
   AppSettings,
   AttachmentInfo,
+  BackupInfo,
   BackupSnapshot,
   CreateCommentInput,
   CreateEventInput,
@@ -21,6 +22,7 @@ import type {
   NoteSnapshot,
   NoteTemplate,
   ReminderEvent,
+  RestoreOutcome,
   UpdateEncryptedNoteInput,
   UpdateEventInput,
   UpdateNoteInput,
@@ -357,6 +359,7 @@ export const api = {
         notesCount: mockStore.notes.filter((n) => !n.deletedAt).length,
         trashedNotesCount: mockStore.notes.filter((n) => Boolean(n.deletedAt)).length,
         eventsCount: mockStore.events.length,
+        lastAutoBackup: null,
       };
     }
     return invoke<DataInfo>("get_data_info");
@@ -368,7 +371,7 @@ export const api = {
         exportedAt: new Date().toISOString().slice(0, 19),
         appVersion: "0.1.0",
         folders: mockStore.folders,
-        notes: mockStore.notes,
+        notes: mockStore.notes.map((n) => ({ ...n, cryptoSalt: null, cryptoNonce: null })),
         events: mockStore.events,
         settings: mockStore.settings,
       };
@@ -814,6 +817,52 @@ export const api = {
   async openAttachmentInOs(hashSha256: string): Promise<void> {
     if (!isTauri()) return;
     return invoke("open_attachment_in_os", { hashSha256 });
+  },
+
+  async pickBackupPath(): Promise<string | null> {
+    if (!isTauri()) return "minerva-full-backup.zip";
+    const picked = await openDialog({
+      multiple: false,
+      title: "Elige un respaldo de Minerva",
+      filters: [{ name: "Respaldos de Minerva", extensions: ["zip", "db"] }],
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  /** Checks the file without changing the data. Follow with applyRestore or cancelRestore. */
+  async prepareRestore(path: string): Promise<BackupInfo> {
+    if (!isTauri()) {
+      return {
+        fileName: path,
+        createdAt: "2026-01-15T18:30:00",
+        notesCount: 12,
+        trashedNotesCount: 1,
+        eventsCount: 4,
+        includesAttachments: true,
+        missingAttachments: 0,
+      };
+    }
+    return invoke<BackupInfo>("prepare_restore", { path });
+  },
+
+  async cancelRestore(): Promise<void> {
+    if (isTauri()) await invoke("cancel_restore");
+  },
+
+  /** Replaces the data by restarting the app. */
+  async applyRestore(): Promise<void> {
+    if (!isTauri()) throw new Error("Solo disponible en la aplicación de escritorio");
+    await invoke("apply_restore");
+  },
+
+  async takeRestoreOutcome(): Promise<RestoreOutcome | null> {
+    if (!isTauri()) return null;
+    return invoke<RestoreOutcome | null>("take_restore_outcome");
+  },
+
+  async onAutoBackupFailed(cb: (error: string) => void): Promise<UnlistenFn> {
+    if (!isTauri()) return () => {};
+    return listen<string>("auto-backup-failed", (event) => cb(event.payload));
   },
 
   async createFullBackupZip(): Promise<string> {

@@ -121,17 +121,17 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 **Archivos:** `db/mod.rs`, `commands.rs`, `lib.rs`, `src/api.ts` y `src/main.ts`.
 
-- [ ] **3.1** Agrupar en una transacción cada operación de varias escrituras: crear, guardar, cifrar, descifrar, restaurar versión, papelera y purga.
-- [ ] **3.2** Añadir **Restaurar respaldo** en Preferencias para `.zip` y `.db`. Mostrar fecha, notas y eventos del archivo antes de confirmar.
-- [ ] **3.3** Validar el respaldo antes de tocar los datos:
+- [x] **3.1** Agrupar en una transacción cada operación de varias escrituras: crear, guardar, cifrar, descifrar, restaurar versión, papelera y purga.
+- [x] **3.2** Añadir **Restaurar respaldo** en Preferencias para `.zip` y `.db`. Mostrar fecha, notas y eventos del archivo antes de confirmar.
+- [x] **3.3** Validar el respaldo antes de tocar los datos:
   - Aceptar en el ZIP solo `minerva.db` y `attachments/<sha256>`, con límites de tamaño.
   - Comprobar que cada adjunto coincide con su hash.
   - Ejecutar `PRAGMA integrity_check` y rechazar versiones de esquema futuras.
-- [ ] **3.4** Preparar los datos en una carpeta temporal, reiniciar y sustituirlos **antes** de abrir la base. Conservar los anteriores y volver a ellos si algo falla. No dejar archivos `-wal` o `-shm` antiguos junto a la base restaurada.
-- [ ] **3.5** Al restaurar un `.db`, avisar de que no incluye adjuntos.
-- [ ] **3.6** Incluir `salt` y `nonce` en el JSON y presentarlo como **exportación de datos**, no como respaldo.
-- [ ] **3.7** Crear copias automáticas según D4. Borrar solo las creadas automáticamente, nunca las manuales.
-- [ ] **3.8** Si la base no abre, mostrar un mensaje nativo con la ruta y las opciones de abrir la carpeta o restaurar una copia. Hoy la app se cierra sin explicación.
+- [x] **3.4** Preparar los datos en una carpeta temporal, reiniciar y sustituirlos **antes** de abrir la base. Conservar los anteriores y volver a ellos si algo falla. No dejar archivos `-wal` o `-shm` antiguos junto a la base restaurada.
+- [x] **3.5** Al restaurar un `.db`, avisar de que no incluye adjuntos.
+- [x] **3.6** Incluir `salt` y `nonce` en el JSON y presentarlo como **exportación de datos**, no como respaldo.
+- [x] **3.7** Crear copias automáticas según D4. Borrar solo las creadas automáticamente, nunca las manuales.
+- [x] **3.8** Si la base no abre, mostrar un mensaje nativo con la ruta y las opciones de abrir la carpeta o restaurar una copia. Hoy la app se cierra sin explicación.
 
 **Pruebas**
 

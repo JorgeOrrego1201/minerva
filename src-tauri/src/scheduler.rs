@@ -5,6 +5,7 @@ use chrono::Local;
 use tauri::{AppHandle, Emitter, Listener};
 use tauri_plugin_notification::NotificationExt;
 
+use crate::backup;
 use crate::db::Database;
 
 /// Longest wait for the interface before alerting anyway.
@@ -50,6 +51,33 @@ pub fn start_scheduler(app: AppHandle, db: Arc<Database>) {
 
                     let _ = app.emit("reminder-triggered", &ev);
                 }
+            }
+        }
+    });
+}
+
+/// Checks every hour whether today's backup exists: the app can stay open for days.
+pub fn start_automatic_backups(app: AppHandle, db: Arc<Database>) {
+    tauri::async_runtime::spawn(async move {
+        // Leaves the start of the app to the interface
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let mut interval = tokio::time::interval(Duration::from_secs(3600));
+        let mut warned = false;
+        loop {
+            interval.tick().await;
+            let db = db.clone();
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                backup::create_automatic_if_due(&db, Local::now().naive_local())
+            })
+            .await;
+            let error = match result {
+                Ok(Ok(_)) => continue,
+                Ok(Err(error)) => error,
+                Err(error) => error.to_string(),
+            };
+            if !warned {
+                warned = true;
+                let _ = app.emit("auto-backup-failed", error);
             }
         }
     });

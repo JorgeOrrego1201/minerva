@@ -77,11 +77,13 @@ minerva/
         ├── main.rs                  # Entrypoint (`minerva_lib::run()`)
         ├── lib.rs                   # Setup, single-instance, autostart, dialog, migración DB, tray
         ├── commands.rs              # Comandos IPC #[tauri::command]
+        ├── backup.rs                # Respaldos ZIP, copias automáticas y restauración al arrancar
         ├── crypto.rs                # Cifrado de notas (Argon2 + AES-256-GCM) y SHA-256 de adjuntos
         ├── export.rs                # Motor nativo de exportación (.txt, .md, .html, .docx, .odt, .pdf, .zip)
         ├── import_doc.rs            # Motor nativo de importación (.txt, .md, .html, .docx)
         ├── scheduler.rs             # Loop Tokio (10s) para notificaciones nativas + evento UI
         ├── quit.rs                  # Cierre seguro: guarda la nota abierta antes de salir
+        ├── startup_error.rs         # Diálogo nativo si la base de datos no se puede abrir
         ├── tray.rs                  # Icono y menú de la bandeja del sistema
         └── db/
             ├── recurrence.rs        # Cálculo de ocurrencias de una serie
@@ -154,5 +156,6 @@ npm run tauri -- build --bundles nsis
    - Añadirlos en los dos parsers de `export.rs` (`parse_pm_*` y `doc_from_html`); si falta uno en línea, su texto desaparece del archivo exportado.
 12. **Carpetas:** máximo 3 niveles; el backend valida profundidad y ciclos.
 13. **Cierre de la app:** *Salir* y cerrar la ventana sin bandeja pasan por `quit::request_quit`, que espera hasta 10 s a que la interfaz guarde. No llamar a `app.exit` directamente.
-14. **Pruebas obligatorias tras cambios:**
+14. **Respaldo y restauración:** los datos se sustituyen al arrancar, en `backup::open_with_restore`. No abrir la base antes ni añadir archivos de datos sin incluirlos en `backup.rs`.
+15. **Pruebas obligatorias tras cambios:**
    - Validar siempre con `npm run build` (`tsc && vite build`), `npm test` y `cargo test --manifest-path src-tauri/Cargo.toml`.

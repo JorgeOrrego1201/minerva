@@ -2641,6 +2641,8 @@ body.is-resizing-col .split-pane {
 
 .dialog-message {
   margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   color: var(--text-secondary);
   line-height: 1.55;
 }

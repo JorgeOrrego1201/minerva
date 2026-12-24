@@ -1,3 +1,4 @@
+mod backup;
 mod commands;
 mod crypto;
 mod db;
@@ -5,11 +6,14 @@ mod export;
 mod import_doc;
 mod quit;
 mod scheduler;
+mod startup_error;
 mod tray;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use tauri::{Manager, PhysicalPosition, PhysicalSize, Window, WindowEvent};
+use tauri::{
+    Manager, PhysicalPosition, PhysicalSize, WebviewWindowBuilder, Window, WindowEvent,
+};
 
 use crate::commands::AppState;
 use crate::db::models::WindowGeometry;
@@ -115,7 +119,25 @@ pub fn run() {
                 }
             }
 
-            let db = Arc::new(Database::open(&db_path)?);
+            let opened = backup::open_with_restore(&data_dir, || Database::open(&db_path));
+            let (db, restore_outcome) = match opened {
+                Ok((db, outcome)) => (Arc::new(db), outcome),
+                Err(error) => {
+                    startup_error::show(app.handle().clone(), data_dir, error);
+                    return Ok(());
+                }
+            };
+            backup::remove_temporary_files(&data_dir);
+            let was_restored = restore_outcome.is_some();
+            app.manage(AppState {
+                db: db.clone(),
+                restore_outcome: Mutex::new(restore_outcome),
+            });
+
+            // `create: false` in tauri.conf.json: the interface needs the database already open
+            for config in &app.config().app.windows {
+                WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;
+            }
 
             // Restore persisted window geometry safely
             if let Ok(Some(geom)) = db.get_window_geometry() {
@@ -134,17 +156,16 @@ pub fn run() {
                 }
             }
 
-            app.manage(AppState { db: db.clone() });
-
             if let Err(err) = tray::setup_tray(app.handle()) {
                 eprintln!("Advertencia: no se pudo iniciar la bandeja del sistema: {err}");
             }
 
             scheduler::start_scheduler(app.handle().clone(), db.clone());
+            scheduler::start_automatic_backups(app.handle().clone(), db.clone());
 
             // When launched automatically at Windows startup with --autostart, start silently in tray
             let launched_via_autostart = std::env::args().any(|a| a == "--autostart");
-            if launched_via_autostart {
+            if launched_via_autostart && !was_restored {
                 let minimize = db.get_settings().map(|s| s.minimize_to_tray).unwrap_or(true);
                 if minimize {
                     if let Some(win) = app.get_webview_window("main") {
@@ -213,6 +234,10 @@ pub fn run() {
             commands::remove_note_attachment,
             commands::open_attachment_in_os,
             commands::create_full_backup_zip,
+            commands::prepare_restore,
+            commands::cancel_restore,
+            commands::apply_restore,
+            commands::take_restore_outcome,
             commands::list_events,
             commands::create_event,
             commands::update_event,

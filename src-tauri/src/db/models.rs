@@ -240,6 +240,17 @@ pub struct DataInfo {
     pub notes_count: i64,
     pub trashed_notes_count: i64,
     pub events_count: i64,
+    pub last_auto_backup: Option<String>,
+}
+
+/// Without its salt and nonce, an encrypted note could not be read outside the database.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedNote {
+    #[serde(flatten)]
+    pub note: Note,
+    pub crypto_salt: Option<String>,
+    pub crypto_nonce: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,7 +259,7 @@ pub struct BackupSnapshot {
     pub exported_at: String,
     pub app_version: String,
     pub folders: Vec<Folder>,
-    pub notes: Vec<Note>,
+    pub notes: Vec<ExportedNote>,
     pub events: Vec<ReminderEvent>,
     pub settings: AppSettings,
 }
