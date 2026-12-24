@@ -25,6 +25,9 @@ pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
 /// Local hour (09:00) used as the base reminder time for all-day events.
 pub const ALL_DAY_ALERT_HOUR: u32 = 9;
 
+/// Base URL used in note HTML to reference files stored in `attachments/<sha256>`.
+const ASSET_URL_PREFIX: &str = "http://minerva-asset.localhost/";
+
 pub fn now_local_str() -> String {
     Local::now().format(DATETIME_FMT).to_string()
 }
@@ -78,6 +81,7 @@ impl Database {
         db.init_schema()?;
         db.seed_if_empty()?;
         let _ = db.migrate_inline_base64_images();
+        let _ = db.backfill_attachment_links();
         Ok(db)
     }
 
@@ -774,6 +778,8 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        link_html_attachments_locked(&conn, &note.id, &note.content_html)?;
+
         Ok(note)
     }
 
@@ -840,6 +846,8 @@ impl Database {
             params![input.id, input.title, input.content_plain],
         )
         .map_err(|e| e.to_string())?;
+
+        link_html_attachments_locked(&conn, &input.id, &input.content_html)?;
 
         conn.query_row(
             "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
@@ -1039,6 +1047,8 @@ impl Database {
         conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![input.id])
             .map_err(|e| e.to_string())?;
 
+        link_html_attachments_locked(&conn, &input.id, &input.content_html)?;
+
         conn.query_row(
             "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
             params![input.id],
@@ -1064,6 +1074,8 @@ impl Database {
             params![dec.html, dec.plain, now, id],
         )
         .map_err(|e| e.to_string())?;
+
+        link_html_attachments_locked(&conn, id, &dec.html)?;
 
         let note = conn
             .query_row(
@@ -1237,7 +1249,7 @@ impl Database {
     }
 
     pub fn resolve_asset_urls_to_data_uris(&self, html: &str) -> String {
-        const PREFIX: &str = "http://minerva-asset.localhost/";
+        const PREFIX: &str = ASSET_URL_PREFIX;
         if !html.contains(PREFIX) {
             return html.to_string();
         }
@@ -1340,6 +1352,35 @@ impl Database {
         Ok(migrated_images)
     }
 
+    /// Links images referenced by existing notes and snapshots that were stored without a
+    /// `note_attachments` row (duplicated notes, notes created from templates, pasted images).
+    /// Encrypted notes can't be inspected here; they are linked the next time they are saved.
+    pub fn backfill_attachment_links(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let rows: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, content_html FROM notes
+                     WHERE is_encrypted = 0 AND instr(content_html, ?1) > 0
+                     UNION ALL
+                     SELECT note_id, content_html FROM note_snapshots
+                     WHERE instr(content_html, ?1) > 0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map(params![ASSET_URL_PREFIX], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            mapped
+        };
+        for (note_id, html) in rows {
+            link_html_attachments_locked(&conn, &note_id, &html)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes attachments no note is linked to, except those still used by a template.
     pub fn cleanup_orphan_attachments(&self) -> Result<usize, String> {
         let orphans: Vec<String> = {
             let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -1347,7 +1388,11 @@ impl Database {
                 .prepare(
                     "SELECT a.hash_sha256 FROM attachments a
                      LEFT JOIN note_attachments na ON na.hash_sha256 = a.hash_sha256
-                     WHERE na.hash_sha256 IS NULL",
+                     WHERE na.hash_sha256 IS NULL
+                       AND NOT EXISTS (
+                           SELECT 1 FROM note_templates t
+                           WHERE instr(t.content_html, a.hash_sha256) > 0
+                       )",
                 )
                 .map_err(|e| e.to_string())?;
             let hashes: Vec<String> = stmt
@@ -2215,6 +2260,8 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        link_html_attachments_locked(&conn, &snap.note_id, &snap.content_html)?;
+
         conn.query_row(
             "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
              FROM notes WHERE id = ?1",
@@ -2288,16 +2335,18 @@ impl Database {
     }
 
     pub fn delete_template(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let affected = conn
-            .execute(
+        let affected = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute(
                 "DELETE FROM note_templates WHERE id = ?1 AND is_builtin = 0",
                 params![id],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+        };
         if affected == 0 {
             return Err("No se puede eliminar una plantilla integrada".into());
         }
+        let _ = self.cleanup_orphan_attachments();
         Ok(())
     }
 
@@ -2505,6 +2554,33 @@ fn build_fts_query(raw: &str) -> String {
     } else {
         tokens.join(" AND ")
     }
+}
+
+/// Links every attachment referenced in `html` to `note_id`, so orphan cleanup keeps its file.
+/// Must be called with the connection lock already held.
+fn link_html_attachments_locked(
+    conn: &Connection,
+    note_id: &str,
+    html: &str,
+) -> Result<(), String> {
+    for part in html.split(ASSET_URL_PREFIX).skip(1) {
+        let hash: String = part
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
+        if hash.len() != 64 {
+            continue;
+        }
+        // Selecting from both tables skips unknown notes or hashes instead of breaking a foreign key
+        conn.execute(
+            "INSERT OR IGNORE INTO note_attachments (note_id, hash_sha256, created_at)
+             SELECT n.id, a.hash_sha256, ?3 FROM notes n, attachments a
+             WHERE n.id = ?1 AND a.hash_sha256 = ?2",
+            params![note_id, hash.to_ascii_lowercase(), now_local_str()],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn guess_mime_from_filename(name: &str) -> &'static str {
@@ -3033,5 +3109,120 @@ mod tests {
         assert!(!att_file.exists());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn temp_db(tag: &str) -> (PathBuf, Database) {
+        let dir = std::env::temp_dir().join(format!("minerva-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open_in_temp_dir(&dir.join("test.db")).unwrap();
+        (dir, db)
+    }
+
+    fn note_with_html(db: &Database, html: &str) -> Note {
+        db.create_note(CreateNoteInput {
+            folder_id: None,
+            title: Some("Nota".into()),
+            content_html: Some(html.into()),
+            content_plain: Some(String::new()),
+            editor_mode: None,
+            plain_language: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn test_duplicated_note_keeps_its_images() {
+        let (dir, db) = temp_db("dup");
+        let original = note_with_html(&db, "<p></p>");
+        let att = db
+            .save_attachment_bytes(&original.id, "foto.png", "image/png", b"imagen")
+            .unwrap();
+        let html = format!("<img src=\"{}\">", att.asset_url);
+        let copy = note_with_html(&db, &html);
+
+        db.purge_note(&original.id).unwrap();
+        assert!(db.resolve_attachment_bytes(&att.hash_sha256).is_ok());
+
+        // An unknown hash in the HTML must not prevent saving
+        let _ = note_with_html(&db, &format!("<img src=\"{ASSET_URL_PREFIX}{}\">", "a".repeat(64)));
+
+        db.purge_note(&copy.id).unwrap();
+        assert!(db.resolve_attachment_bytes(&att.hash_sha256).is_err());
+        assert!(!dir.join("attachments").join(&att.hash_sha256).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_encrypted_note_links_pasted_image() {
+        let (dir, db) = temp_db("enc-img");
+        let original = note_with_html(&db, "<p></p>");
+        let att = db
+            .save_attachment_bytes(&original.id, "foto.png", "image/png", b"imagen")
+            .unwrap();
+        let secret = note_with_html(&db, "<p></p>");
+        db.encrypt_note(&secret.id, "clave-segura").unwrap();
+        db.update_encrypted_note(UpdateEncryptedNoteInput {
+            id: secret.id.clone(),
+            folder_id: None,
+            title: "Secreta".into(),
+            content_html: format!("<img src=\"{}\">", att.asset_url),
+            content_plain: String::new(),
+            is_pinned: false,
+            editor_mode: None,
+            plain_language: None,
+            password: "clave-segura".into(),
+        })
+        .unwrap();
+
+        db.purge_note(&original.id).unwrap();
+        assert!(db.resolve_attachment_bytes(&att.hash_sha256).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_template_keeps_images_until_deleted() {
+        let (dir, db) = temp_db("tpl-img");
+        let original = note_with_html(&db, "<p></p>");
+        let att = db
+            .save_attachment_bytes(&original.id, "foto.png", "image/png", b"imagen")
+            .unwrap();
+        let tpl = db
+            .create_template(CreateTemplateInput {
+                name: "Con imagen".into(),
+                description: None,
+                category: None,
+                content_html: format!("<img src=\"{}\">", att.asset_url),
+            })
+            .unwrap();
+
+        db.purge_note(&original.id).unwrap();
+        assert!(db.resolve_attachment_bytes(&att.hash_sha256).is_ok());
+
+        db.delete_template(&tpl.id).unwrap();
+        assert!(db.resolve_attachment_bytes(&att.hash_sha256).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_backfill_links_images_of_existing_notes() {
+        let (dir, db) = temp_db("backfill");
+        let original = note_with_html(&db, "<p></p>");
+        let att = db
+            .save_attachment_bytes(&original.id, "foto.png", "image/png", b"imagen")
+            .unwrap();
+        let copy = note_with_html(&db, &format!("<img src=\"{}\">", att.asset_url));
+        // Simulate a copy made by a version that did not link images
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM note_attachments WHERE note_id = ?1", params![copy.id])
+            .unwrap();
+        drop(db);
+
+        let db = Database::open(&dir.join("test.db")).unwrap();
+        db.purge_note(&original.id).unwrap();
+        assert!(db.resolve_attachment_bytes(&att.hash_sha256).is_ok());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

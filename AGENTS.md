@@ -25,6 +25,7 @@ minerva/
 ├── LICENSE                          # Licencia GNU GPL-3.0
 ├── .github/workflows/ci.yml         # CI Windows (build + cargo test) y releases NSIS en tags v*
 ├── docs/                            # Planes y registros de mejoras (v1.1, v1.2, v2.0, v2.1)
+├── .claude/skills/                  # Guías por área para agentes (backend, editor, exportación, calendario, interfaz, verificar)
 ├── index.html                       # Entrada Vite
 ├── package.json / tsconfig.json     # Scripts y dependencias frontend
 ├── vite.config.ts                   # Configuración Vite (puerto 1420)
@@ -45,6 +46,15 @@ minerva/
 │   │   ├── slashCommandMenu.ts      # Menú flotante /, enlaces internos [[Nota]] y #etiquetas
 │   │   ├── bubbleMenu.ts            # Barra contextual flotante (aparece tras soltar ratón)
 │   │   ├── editorHelpers.ts         # Brocha (Format Painter), mayúsculas, estadísticas, Outline y #tags
+│   │   ├── plainEditor.ts           # Modo Básico: editor de texto plano con resaltado y números de línea
+│   │   ├── textOperations.ts        # Búsqueda, operaciones de líneas y saneado de HTML (`sanitizeNoteHtml`)
+│   │   ├── richDocumentExtensions.ts # Sangría, celdas, callouts, desplegables, saltos de página, índice, comentarios y chips
+│   │   ├── paginationExtension.ts   # Paginación visual A4
+│   │   ├── tableFloatingBar.ts      # Barra flotante de tablas
+│   │   ├── commentsController.ts    # Panel de comentarios
+│   │   ├── tabsSplitController.ts   # Pestañas de notas y vista dividida
+│   │   ├── cryptoAndAttachmentsUi.ts # Diálogos de contraseña y panel de adjuntos
+│   │   ├── stage2Modals.ts          # Símbolos, comentario nuevo y búsqueda global
 │   │   ├── historyModal.ts          # Modal de historial de versiones local (snapshots)
 │   │   └── templatesModal.ts        # Galería de plantillas integradas y personalizadas
 │   ├── calendar/
@@ -65,6 +75,7 @@ minerva/
         ├── main.rs                  # Entrypoint (`minerva_lib::run()`)
         ├── lib.rs                   # Setup, single-instance, autostart, dialog, migración DB, tray
         ├── commands.rs              # Comandos IPC #[tauri::command]
+        ├── crypto.rs                # Cifrado de notas (Argon2 + AES-256-GCM) y SHA-256 de adjuntos
         ├── export.rs                # Motor nativo de exportación (.txt, .md, .html, .docx, .odt, .pdf, .zip)
         ├── import_doc.rs            # Motor nativo de importación (.txt, .md, .html, .docx)
         ├── scheduler.rs             # Loop Tokio (10s) para notificaciones nativas + evento UI
@@ -127,5 +138,15 @@ npm run tauri -- build --bundles nsis
    - Usar siempre `src/utils/dialogs.ts` y la iconografía SVG de `src/utils/icons.ts` para mantener el estilo minimalista en modo claro y oscuro.
 7. **Exportación directa a PDF en Windows:**
    - `export::export_pdf_direct` usa `ICoreWebView2_7::PrintToPdf` desde una ventana WebView2 oculta temporal (`webview2-com` 0.39 + `windows-core` 0.62, alineados con `wry`).
-8. **Pruebas obligatorias tras cambios:**
+8. **Notas cifradas:**
+   - `content_html` guarda el texto cifrado y `content_plain` queda vacío. No se indexan en `notes_fts`, no admiten snapshots y se guardan con `update_encrypted_note`; `update_note` las rechaza.
+9. **Adjuntos (`<app_data_dir>/attachments/<sha256>`):**
+   - El HTML los referencia como `http://minerva-asset.localhost/<sha256>`. `cleanup_orphan_attachments` borra los que no tienen fila en `note_attachments` ni aparecen en una plantilla.
+   - Todo método nuevo que escriba el `content_html` de una nota debe llamar a `link_html_attachments_locked`, o sus imágenes pueden perderse al purgar otra nota.
+10. **HTML de notas fuera de TipTap:**
+   - La CSP está desactivada, así que un script en la UI tendría acceso a los comandos nativos. Pasar siempre por `sanitizeNoteHtml` el HTML importado y cualquier `contentHtml` que se asigne con `innerHTML`.
+11. **Nodos nuevos del editor:**
+   - Añadirlos en los dos parsers de `export.rs` (`parse_pm_*` y `doc_from_html`); si falta uno en línea, su texto desaparece del archivo exportado.
+12. **Carpetas:** máximo 3 niveles; el backend valida profundidad y ciclos.
+13. **Pruebas obligatorias tras cambios:**
    - Validar siempre con `npm run build` (`tsc && vite build`) y `cargo test --manifest-path src-tauri/Cargo.toml`.

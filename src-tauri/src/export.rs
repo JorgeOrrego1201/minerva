@@ -480,6 +480,21 @@ fn parse_pm_inline(node: &Value) -> Vec<Inline> {
             vec![Inline::Text { text, marks }]
         }
         "hardBreak" => vec![Inline::HardBreak],
+        "smartChip" => {
+            let label = node
+                .get("attrs")
+                .and_then(|a| a.get("label"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if label.is_empty() {
+                vec![]
+            } else {
+                vec![Inline::Text {
+                    text: label.to_string(),
+                    marks: TextMarks::default(),
+                }]
+            }
+        }
         _ => vec![],
     }
 }
@@ -3140,6 +3155,26 @@ mod tests {
         assert!(content_xml.contains("Informe Minerva"));
         assert!(content_xml.contains("https://minerva.local"));
         assert!(content_xml.contains("<table:table"));
+    }
+
+    #[test]
+    fn test_smart_chip_label_is_exported_from_both_sources() {
+        let json = json!({
+            "type": "doc",
+            "content": [{
+                "type": "paragraph",
+                "content": [
+                    { "type": "text", "text": "Entrega: " },
+                    { "type": "smartChip", "attrs": { "chipType": "date", "label": "24 dic 2026" } },
+                    { "type": "text", "text": " sin falta" }
+                ]
+            }]
+        });
+        let html = "<p>Entrega: <span class=\"minerva-smart-chip chip-date\" data-chip-type=\"date\" data-chip-label=\"24 dic 2026\">24 dic 2026</span> sin falta</p>";
+        for doc in [doc_from_prosemirror_json("N", &json), doc_from_html("N", html)] {
+            assert!(render_txt(&doc).contains("Entrega: 24 dic 2026 sin falta"));
+            assert!(render_markdown(&doc).contains("Entrega: 24 dic 2026 sin falta"));
+        }
     }
 
     #[test]

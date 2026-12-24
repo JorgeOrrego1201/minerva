@@ -1,0 +1,86 @@
+---
+name: minerva-backend
+description: Backend Rust de Minerva y su contrato con TypeScript. Usar al crear o cambiar un comando Tauri (IPC), una tabla, columna o migración SQLite, un ajuste de Preferencias, la búsqueda FTS5, el cifrado de notas, los adjuntos, los snapshots o las copias de seguridad.
+---
+
+# Backend, base de datos e IPC
+
+Archivos: `src-tauri/src/{lib,commands,crypto}.rs`, `src-tauri/src/db/{mod,models}.rs`, `src/api.ts`, `src/types.ts`.
+
+`commands.rs` es una capa fina: la lógica y la validación viven en métodos de `Database` (`db/mod.rs`), que se pueden probar sin Tauri. Todo devuelve `Result<T, String>` con el error en español, porque ese texto llega tal cual al toast del usuario.
+
+## Añadir un comando IPC
+
+1. Struct en `db/models.rs` con `#[serde(rename_all = "camelCase")]`.
+2. Método en `impl Database` y prueba en `mod tests`.
+3. `#[tauri::command]` en `commands.rs`.
+4. Registro en `generate_handler![]` de `lib.rs`. Si se olvida, compila igual y falla al invocarlo.
+5. Tipo espejo en `src/types.ts` y método en `src/api.ts`, **con rama `if (!isTauri())`** sobre `mockStore` para que la UI siga funcionando en el navegador.
+
+- Los argumentos se escriben `snake_case` en Rust y `camelCase` en `invoke`. Los `Option` se envían como `null`, no `undefined`.
+- Un comando síncrono se ejecuta en el hilo principal y congela la ventana. Si es pesado, hazlo `async`, como `export_note_to_path`.
+- Los comandos propios no necesitan permisos; los de plugins sí, en `capabilities/default.json`, que solo cubre la ventana `main`.
+
+## El mutex de la conexión no es reentrante
+
+`Database` guarda un `Mutex<Connection>`. Llamar a otro método público (`self.get_note(...)`) con `conn` bloqueado **cuelga la app**. Opciones ya usadas en el código:
+
+- Funciones auxiliares con sufijo `_locked` que reciben `&Connection`.
+- Cerrar el bloqueo en un bloque `{ ... }` antes de llamar al otro método (ver `purge_note`).
+
+## Esquema y migraciones
+
+No hay tabla de versiones. `init_schema` corre en cada arranque y debe ser idempotente, sobre bases nuevas y antiguas.
+
+Para añadir una columna a `notes`:
+
+1. En el `CREATE TABLE` (bases nuevas).
+2. En un `ALTER TABLE` condicionado por `PRAGMA table_info` (bases existentes), con `DEFAULT` si es `NOT NULL`.
+3. Si lleva índice, créalo **después** del `ALTER`, como `idx_notes_deleted_at`. Dentro del batch inicial fallaría en bases antiguas y la app no abriría.
+4. `map_note` lee por posición: añade la columna **al final** y actualiza todos los `SELECT` que lo usan (`grep -n "is_encrypted, deleted_at" src-tauri/src/db/mod.rs`).
+5. `Note` en Rust, `create_note`, `Note` en `types.ts` y el mock de `createNote`.
+
+Las plantillas integradas solo se siembran si no existe ninguna: editar `seed_builtin_templates_locked` no cambia las de usuarios actuales.
+
+## Añadir un ajuste de Preferencias
+
+`AppSettings` se guarda como pares clave/valor de texto. Hay que tocar:
+
+- `models.rs`: el campo con `#[serde(default = ...)]` y el `impl Default`.
+- `db/mod.rs`: el `match` de `get_settings`, y la validación y la lista `pairs` de `update_settings`.
+- `types.ts` y `mockStore.settings` en `api.ts`.
+- `main.ts`: valor inicial, control en `openSettingsModal` y lectura en `#set-save`.
+- `NotesView.applyEditorSettings`, si afecta al editor.
+
+El estado puramente visual (anchos de panel, pestañas abiertas) va en `localStorage` con prefijo `minerva.`, no aquí.
+
+## Invariantes que no se pueden romper
+
+**FTS5.** `notes_fts` no tiene triggers; se mantiene a mano con `DELETE` + `INSERT`. Solo contiene notas activas y sin cifrar. Todo cambio de título, texto, papelera o cifrado debe actualizarla. Las consultas del usuario pasan siempre por `build_fts_query`.
+
+**Notas cifradas** (Argon2id + AES-256-GCM en `crypto.rs`):
+- `content_html` contiene el criptograma en Base64 y `content_plain` queda vacío. Nunca trates ese `content_html` como HTML.
+- `update_note` las rechaza; se guardan con `update_encrypted_note`, que genera salt y nonce nuevos cada vez.
+- Al cifrar se borran sus snapshots y su entrada FTS. Una función nueva que copie contenido (caché, índice, historial, exportación) debe excluirlas.
+- El título, los comentarios previos y los adjuntos **no** se cifran. No prometas lo contrario en la UI.
+- La contraseña no se guarda ni se registra; solo vive en memoria en `NotesView.unlockedPasswords`.
+
+**Adjuntos.** El archivo está en `<datos>/attachments/<sha256>` y se comparte entre notas. El HTML lo referencia como `http://minerva-asset.localhost/<sha256>`.
+- `cleanup_orphan_attachments` borra del disco lo que no tenga fila en `note_attachments` ni aparezca en una plantilla; **no mira el HTML de las notas**. Todo método que escriba el `content_html` de una nota debe llamar a `link_html_attachments_locked` (con el HTML en claro si la nota está cifrada), o la imagen se perderá al purgar la nota original.
+- Para sacar contenido de la app, usa antes `resolve_asset_urls_to_data_uris`.
+
+**Carpetas.** Máximo 3 niveles, sin ciclos (`validate_folder_parent_locked`). Borrar una carpeta deja sus notas y subcarpetas sin padre; no las elimina.
+
+**Snapshots.** Máximo 40 por nota. Los `auto` idénticos al último se omiten.
+
+**Respaldos.** `create_full_backup_zip` incluye base y adjuntos. `export_backup_json` solo lleva carpetas, notas, eventos y ajustes: si añades datos de usuario, decide si deben entrar.
+
+## Seguridad
+
+La CSP es `null` y el frontend tiene acceso a todos los comandos, así que un XSS en la UI equivale a acceso a archivos. Valida en Rust las rutas, URLs y hashes que lleguen por IPC (ver `open_external_url` y `resolve_attachment_bytes`).
+
+## Pruebas
+
+`Database::open_in_memory()` para lógica; `open_in_temp_dir()` si intervienen adjuntos o respaldos, borrando la carpeta al final. Para migraciones, crea a mano la tabla antigua y comprueba que `init_schema` la actualiza sin perder datos.
+
+Al terminar, sigue la skill `minerva-verificar`.

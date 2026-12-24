@@ -21,6 +21,7 @@ import { InteractiveImage } from "./interactiveImageExtension";
 import { CalendarTaskItem } from "./calendarTaskItemExtension";
 import { CodeBlockWithLanguage } from "./codeBlockLanguageExtension";
 import { FindHighlight, computeFindMatches } from "./findHighlightExtension";
+import { PaginationExtension, type PaginationInfo } from "./paginationExtension";
 import { EditorTriggerMenus } from "./slashCommandMenu";
 import { EditorBubbleMenu } from "./bubbleMenu";
 import { TableFloatingBar } from "./tableFloatingBar";
@@ -73,6 +74,7 @@ import {
   plainTextToRichParagraphsHtml,
   plainTextToSafeHtml,
   sanitizeExternalPastedHtml,
+  sanitizeNoteHtml,
   type FindOptions,
 } from "./textOperations";
 import { api } from "../api";
@@ -288,6 +290,8 @@ export class NotesView {
   private saveRetryBtnEl!: HTMLButtonElement;
   private formatPainterPillEl!: HTMLElement;
   private cursorPosEl!: HTMLElement;
+  private pageIndicatorEl!: HTMLElement;
+  private pageInfo: PaginationInfo = { enabled: true, currentPage: 1, totalPages: 1 };
   private wordCountBtnEl!: HTMLButtonElement;
   private statsPopoverEl!: HTMLElement;
   private zoomLabelEl!: HTMLElement;
@@ -534,7 +538,7 @@ export class NotesView {
       const created = await api.createNote({
         folderId: this.selectedFolderId,
         title: imported.title || "Documento importado",
-        contentHtml: imported.contentHtml || "<p></p>",
+        contentHtml: sanitizeNoteHtml(imported.contentHtml),
         contentPlain: imported.contentPlain || "",
       });
       await this.refreshNotes();
@@ -785,22 +789,42 @@ export class NotesView {
 
   private syncZoomAndWidthDom(): void {
     if (!this.editorPaperEl) return;
-    this.editorPaperEl.classList.toggle("width-full", this.editorWidthMode === "full");
+    const isFull = this.editorWidthMode === "full";
+    const isPaginated = !isFull;
+    this.editorPaperEl.classList.toggle("width-full", isFull);
+    this.editorPaperEl.classList.toggle("is-paginated", isPaginated);
     this.editorPaperEl.style.setProperty("--editor-zoom", String(this.editorZoom / 100));
+    this.editor?.commands.setPaginationEnabled(isPaginated);
     if (this.plainHostEl) {
-      this.plainHostEl.classList.toggle("width-full", this.editorWidthMode === "full");
       this.plainHostEl.style.setProperty("--editor-zoom", String(this.editorZoom / 100));
     }
     if (this.zoomLabelEl) {
       this.zoomLabelEl.textContent = `${this.editorZoom}%`;
     }
     if (this.widthToggleBtnEl) {
-      const isFull = this.editorWidthMode === "full";
       this.widthToggleBtnEl.classList.toggle("active", isFull);
       this.widthToggleBtnEl.title = isFull
-        ? "Cambiar a ancho estándar (lectura/A4)"
-        : "Cambiar a ancho completo";
-      this.widthToggleBtnEl.innerHTML = `${icons.pageWidth(13)} <span>${isFull ? "Completo" : "Estándar"}</span>`;
+        ? "Cambiar a vista paginada (hojas A4)"
+        : "Cambiar a vista continua sin páginas (ancho completo)";
+      this.widthToggleBtnEl.innerHTML = `${icons.pageWidth(13)} <span>${isFull ? "Sin páginas" : "Paginado A4"}</span>`;
+    }
+    this.updateRichPageIndicator();
+  }
+
+  private updateRichPageIndicator(): void {
+    if (!this.pageIndicatorEl) return;
+    const isPlain = this.isActiveNotePlain();
+    const isLockedEncrypted = Boolean(this.activeNote?.isEncrypted && !this.isActiveNoteUnlocked());
+    const show = Boolean(
+      this.activeNote &&
+        !isPlain &&
+        !isLockedEncrypted &&
+        this.editorWidthMode !== "full" &&
+        this.pageInfo.enabled
+    );
+    this.pageIndicatorEl.classList.toggle("hidden", !show);
+    if (show) {
+      this.pageIndicatorEl.textContent = `Pág. ${this.pageInfo.currentPage} / ${this.pageInfo.totalPages}`;
     }
   }
 
@@ -1332,10 +1356,10 @@ export class NotesView {
               <div class="editor-scroll-wrap" id="editor-scroll-wrap">
                 <div class="editor-paper" id="editor-paper">
                   <div id="tiptap-editor-mount"></div>
-                  <div class="backlinks-section hidden" id="backlinks-section">
-                    <div class="backlinks-head">${icons.link(14)} <span id="backlinks-heading">Enlazado desde</span></div>
-                    <div class="backlinks-list" id="backlinks-list"></div>
-                  </div>
+                </div>
+                <div class="backlinks-section hidden" id="backlinks-section">
+                  <div class="backlinks-head">${icons.link(14)} <span id="backlinks-heading">Enlazado desde</span></div>
+                  <div class="backlinks-list" id="backlinks-list"></div>
                 </div>
               </div>
 
@@ -1400,8 +1424,9 @@ export class NotesView {
               </div>
               <div class="statusbar-right">
                 <span id="plain-cursor-pos" class="status-pill-static hidden">Ln 1, Col 1</span>
-                <button type="button" class="status-pill-btn" id="btn-page-width" title="Alternar ancho estándar / completo">
-                  ${icons.pageWidth(13)} <span>Estándar</span>
+                <span id="rich-page-indicator" class="status-pill-static hidden" title="Página actual del documento (formato A4)">Pág. 1 / 1</span>
+                <button type="button" class="status-pill-btn" id="btn-page-width" title="Alternar vista paginada A4 / sin páginas">
+                  ${icons.pageWidth(13)} <span>Paginado A4</span>
                 </button>
                 <div class="zoom-control" title="Zoom del documento (Ctrl + / − / 0)">
                   <button type="button" class="zoom-step" id="btn-zoom-out" title="Alejar">−</button>
@@ -1471,6 +1496,7 @@ export class NotesView {
     this.saveRetryBtnEl = this.root.querySelector("#btn-save-retry")!;
     this.formatPainterPillEl = this.root.querySelector("#format-painter-pill")!;
     this.cursorPosEl = this.root.querySelector("#plain-cursor-pos")!;
+    this.pageIndicatorEl = this.root.querySelector("#rich-page-indicator")!;
     this.wordCountBtnEl = this.root.querySelector("#word-count")!;
     this.statsPopoverEl = this.root.querySelector("#stats-popover")!;
     this.zoomLabelEl = this.root.querySelector("#btn-zoom-reset")!;
@@ -1507,6 +1533,13 @@ export class NotesView {
           defaultLanguage: "plaintext",
         }),
         FindHighlight,
+        PaginationExtension.configure({
+          enabled: this.editorWidthMode !== "full",
+          onPaginationChange: (info) => {
+            this.pageInfo = info;
+            this.updateRichPageIndicator();
+          },
+        }),
         Underline,
         Superscript,
         Subscript,
@@ -1976,6 +2009,17 @@ export class NotesView {
       this.editorWidthMode = this.editorWidthMode === "standard" ? "full" : "standard";
       this.syncZoomAndWidthDom();
       this.callbacks.onEditorPrefsChanged?.({ editorWidthMode: this.editorWidthMode });
+    });
+
+    // Clicking empty space at the bottom of a paginated sheet focuses the end of the note
+    this.editorPaperEl.addEventListener("mousedown", (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target === this.editorPaperEl || target.closest(".minerva-pg-end"))) {
+        if (this.editor && this.isActiveNoteEditable() && !this.isActiveNotePlain()) {
+          e.preventDefault();
+          this.editor.commands.focus("end");
+        }
+      }
     });
 
     // Format Painter button
@@ -3565,6 +3609,8 @@ export class NotesView {
     this.editorScrollWrapEl.classList.toggle("hidden", isPlain || isEncryptedLocked);
     this.plainHostEl.classList.toggle("hidden", !isPlain || isEncryptedLocked);
     this.cursorPosEl.classList.toggle("hidden", !isPlain || isEncryptedLocked);
+    this.widthToggleBtnEl.classList.toggle("hidden", isPlain || isEncryptedLocked);
+    this.updateRichPageIndicator();
 
     if (isEncryptedLocked) {
       this.outlinePanelEl.classList.add("hidden");
@@ -3807,6 +3853,7 @@ export class NotesView {
       this.editorPaperEl.classList.remove("paper-enter");
       void this.editorPaperEl.offsetWidth;
       this.editorPaperEl.classList.add("paper-enter");
+      this.editor?.commands.refreshPagination();
     }
 
     this.saveStatusEl.classList.remove("save-error");

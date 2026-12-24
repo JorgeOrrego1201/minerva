@@ -15,7 +15,7 @@
 - **Almacenamiento 100% local:** Minerva guarda notas, historial de versiones, plantillas y recordatorios exclusivamente en una base de datos SQLite local (`%APPDATA%\com.minerva.desktop\minerva.db`).
 - **Sin telemetría ni servidores remotos:** La aplicación no envía contenido de notas ni eventos a servicios externos.
 - **Apertura segura de enlaces:** `open_external_url` restringe el esquema permitido a `http://`, `https://` y `mailto:`.
-- **Importación HTML saneada:** Al importar documentos `.html`, los bloques `<script>` y `<style>` se eliminan antes de incorporarlos al editor.
+- **HTML saneado:** Al importar documentos, y al mostrar notas en la vista dividida y en el historial de versiones, se eliminan scripts, estilos, marcos, manejadores de eventos (`onerror`, `onclick`, etc.) y enlaces con esquemas no permitidos (`sanitizeNoteHtml` en `src/editor/textOperations.ts`).
 
 ---
 

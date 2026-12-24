@@ -3,6 +3,7 @@ import type { Note, NoteSnapshot } from "../types";
 import { escapeHtml, formatHumanDateTimeEs, formatRelativeDateEs } from "../utils/date";
 import { confirmDialog, showStatusToast } from "../utils/dialogs";
 import { icons } from "../utils/icons";
+import { sanitizeNoteHtml } from "./textOperations";
 
 interface DiffToken {
   type: "same" | "add" | "del";
@@ -198,7 +199,7 @@ export async function openVersionHistoryModal(
                   ${
                     viewMode === "diff"
                       ? `<div class="vh-diff-wrap">${renderDiffHtml(selected)}</div>`
-                      : `<div class="vh-preview-paper notacal-prosemirror">${selected.contentHtml || "<p></p>"}</div>`
+                      : `<div class="vh-preview-paper notacal-prosemirror">${sanitizeNoteHtml(selected.contentHtml)}</div>`
                   }
                 `
                 : `<div class="vh-preview-empty">Selecciona una instantánea para previsualizar o comparar su contenido.</div>`

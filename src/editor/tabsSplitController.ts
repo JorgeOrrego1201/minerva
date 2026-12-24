@@ -3,6 +3,7 @@ import type { Note } from "../types";
 import { escapeHtml } from "../utils/date";
 import { icons } from "../utils/icons";
 import { getPlainLanguageBadge } from "./plainEditor";
+import { sanitizeNoteHtml } from "./textOperations";
 
 export interface TabsSplitHooks {
   getAllActiveNotes: () => Note[];
@@ -222,7 +223,7 @@ export class TabsSplitController {
         <div class="split-note-header">
           <h4>${escapeHtml(note.title || "Sin título")}</h4>
         </div>
-        <div class="notacal-prosemirror split-rich-preview">${note.contentHtml || "<p></p>"}</div>
+        <div class="notacal-prosemirror split-rich-preview">${sanitizeNoteHtml(note.contentHtml)}</div>
       `;
     }
   }
