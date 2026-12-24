@@ -30,7 +30,7 @@ minerva/
 ├── package.json / tsconfig.json     # Scripts y dependencias frontend
 ├── vite.config.ts                   # Configuración Vite (puerto 1420)
 ├── src/                             # Frontend TypeScript (sin React/Vue)
-│   ├── main.ts                      # Shell, rail lateral, temas, atajos globales y preferencias
+│   ├── main.ts                      # Shell, navegación de la barra lateral, temas, atajos globales y preferencias
 │   ├── styles.css                   # Importa src/styles/ en orden
 │   ├── styles/                      # Estilos por área (base, shell, editor, calendar, dialogs...)
 │   ├── testSetup.ts                 # Preparación de Vitest (<dialog> en jsdom)
@@ -77,6 +77,7 @@ minerva/
 │       ├── recurrence.fixtures.json # Casos de recurrencia que comprueban Rust y TypeScript
 │       ├── noteSummary.ts           # Resumen de una nota para las listas y sus #etiquetas
 │       ├── tags.fixtures.json       # Casos de etiquetas que comprueban Rust y TypeScript
+│       ├── collapsible.ts           # Secciones plegables de la barra lateral
 │       ├── modal.ts                 # Base de los modales: <dialog>, foco, Escape y anidados
 │       ├── dialogs.ts               # Modales propios, toasts con Deshacer/errores y guía F1
 │       ├── icons.ts                 # Iconografía vectorial SVG minimalista
@@ -85,7 +86,7 @@ minerva/
     ├── Cargo.toml                   # Crates (`minerva`), `zip`, `quick-xml`, `base64`, `tauri-plugin-dialog`
     ├── tauri.conf.json              # Configuración ventana (`Minerva`), bundle NSIS e iconos
     ├── capabilities/default.json    # Permisos Tauri v2 (core + notification + dialog)
-    ├── icons/                       # 32x32.png, 128x128.png, icon.png, icon.ico
+    ├── icons/                       # icon.svg e icon-small.svg (hasta 32 px) son la fuente de los .png y del .ico
     └── src/
         ├── main.rs                  # Entrypoint (`minerva_lib::run()`)
         ├── lib.rs                   # Setup, single-instance, autostart, dialog, migración DB, tray

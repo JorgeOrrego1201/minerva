@@ -34,7 +34,7 @@ Aplicación de escritorio ligera y minimalista construida con **Rust + Tauri v2 
 - **Cuatro vistas fluidas:** **Mes**, **Semana** (rejilla de 24 h con línea de hora actual), **Día** y **Agenda**.
 - **Drag & Drop y redimensionamiento** con ajuste de 15 minutos y opción **Deshacer** en toasts.
 - **Sinergia Notas ↔ Calendario:** convierte cualquier ítem de checklist en un recordatorio vinculado con 1 clic, o genera una **Nota de reunión** prellenada desde cualquier evento del calendario.
-- **Tema claro, oscuro o según el sistema.**
+- **Interfaz sobria** en tonos neutros, con una sola barra lateral para navegar, buscar y organizar, y **tema claro, oscuro o según el sistema**.
 - **Sistema nativo:** instancia única, inicio automático opcional con Windows, notificaciones nativas + sonido + *Posponer*/*Completar*, bandeja del sistema (System Tray) y exportación de datos en JSON.
 - **Copias de seguridad:** una automática al día (se conservan las 7 últimas) y respaldos completos `.zip` con imágenes y adjuntos. Se restauran desde *Preferencias → Datos → Restaurar respaldo*, también en otro equipo.
 

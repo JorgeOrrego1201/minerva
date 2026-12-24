@@ -7,7 +7,7 @@ description: Interfaz de Minerva sin frameworks, con estilos, temas, modales, to
 
 TypeScript puro: cada vista es una clase que escribe `innerHTML` y luego conecta eventos. No introduzcas React, Vue ni bibliotecas de componentes o CSS.
 
-`main.ts` crea las vistas y las conecta con *callbacks*. `NotesView` y `CalendarView` no se importan entre sí.
+`main.ts` crea las vistas y las conecta con *callbacks*. `NotesView` y `CalendarView` no se importan entre sí. Cada vista tiene su barra lateral (`app-sidebar`), y `mountNav` lleva a la que está en pantalla la navegación y el pie comunes (`data-nav-slot`).
 
 ## Patrón de vista
 
@@ -33,7 +33,9 @@ el.querySelectorAll<HTMLButtonElement>("[data-item]").forEach((b) => b.addEventL
 
 `src/styles.css` solo importa los archivos de `src/styles/`, uno por área. **El orden importa**: hay reglas que dependen de ir después. Añade cada regla en el archivo de su área. Los rótulos "v2.2", "v2.3" y "v2.4" son etapas de desarrollo, no versiones publicadas.
 
-- Colores, sombras y radios con variables (`--bg-surface`, `--text-primary`, `--border`, `--accent`, `--danger`, `--radius-sm`). El tema se cambia con `data-theme` en `<html>`; define las variables nuevas en `:root` y en `[data-theme="dark"]`. Sobre un fondo `--accent`, el texto va en `--on-accent`.
+- Colores, sombras y radios con variables (`--bg-surface`, `--text-primary`, `--border`, `--accent`, `--danger`, `--radius-sm`). El tema se cambia con `data-theme` en `<html>`; define las variables nuevas en `:root` y en `[data-theme="dark"]`. Sobre un fondo `--accent-fill` o `--danger-fill`, el texto va en `--on-accent`; `--accent` y `--danger` son para texto y líneas.
+- La paleta es de neutros cálidos: el color se reserva para enlaces, acciones principales y estados. La selección en listas y menús es gris (`--bg-hover`, `--bg-selected`), y los avisos usan los pares `--blue`, `--green`, `--yellow` y `--danger` con su `-soft`. Lo que flota sobre la página va en la lista de `base.css` que le da el fondo `--bg-elevated`.
+- Sin mayúsculas forzadas, degradados ni sombras en lo que no flota. Las filas de la barra lateral usan `side-row`.
 - Tamaños de letra con `--fs-xs` a `--fs-xl` (12 a 18 px).
 - Una barra que puede no caber usa `OverflowBar` (`editor/overflowBar.ts`), que pasa los botones sobrantes a un menú.
 - CSP en `tauri.conf.json`: un origen nuevo de imágenes, fuentes o conexiones hay que añadirlo ahí. Solo se nota en la app compilada, no en el navegador.
