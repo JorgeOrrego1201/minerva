@@ -4,9 +4,9 @@
 
 | Versión | Estado de soporte |
 | :--- | :--- |
-| `2.2.x` | Soportada activamente |
-| `2.1.x` | Solo correcciones críticas de seguridad |
-| `< 2.1` | Sin soporte |
+| `2.3.x` | Soportada activamente |
+| `2.2.x` | Solo correcciones críticas de seguridad |
+| `< 2.2` | Sin soporte |
 
 ---
 
@@ -16,6 +16,8 @@
 - **Sin telemetría ni servidores remotos:** La aplicación no envía contenido de notas ni eventos a servicios externos.
 - **Apertura segura de enlaces:** `open_external_url` restringe el esquema permitido a `http://`, `https://` y `mailto:`.
 - **HTML saneado:** Al importar documentos, y al mostrar notas en la vista dividida y en el historial de versiones, se eliminan scripts, estilos, marcos, manejadores de eventos (`onerror`, `onclick`, etc.) y enlaces con esquemas no permitidos (`sanitizeNoteHtml` en `src/editor/textOperations.ts`).
+- **Política de seguridad de contenido (CSP):** desde la versión 2.3, la ventana solo ejecuta el código de Minerva, aunque una nota contenga scripts. Las imágenes enlazadas desde internet sí se cargan.
+- **Apertura de archivos:** desde la versión 2.3, Minerva solo abre archivos que ha exportado o respaldado, y pide confirmación antes de abrir un adjunto que pueda ejecutar programas (`.exe`, `.bat`, `.lnk`, etc.).
 
 ---
 

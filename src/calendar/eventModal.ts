@@ -2,6 +2,7 @@ import { api } from "../api";
 import {
   CATEGORY_PRESETS,
   type Note,
+  type NoteSummary,
   type RecurrenceRule,
   type ReminderEvent,
 } from "../types";
@@ -17,6 +18,7 @@ import {
 } from "../utils/date";
 import { confirmDialog, showStatusToast } from "../utils/dialogs";
 import { icons } from "../utils/icons";
+import { closeModal, createModal, openModal } from "../utils/modal";
 
 export interface EventModalDefaults {
   date?: Date;
@@ -28,7 +30,7 @@ export interface EventModalDefaults {
 }
 
 export class EventModal {
-  private overlay: HTMLElement;
+  private overlay = createModal();
   private onSaved: () => Promise<void>;
   private onOpenNote: (noteId: string) => void;
   private onComplete: (ev: ReminderEvent) => Promise<void>;
@@ -37,7 +39,6 @@ export class EventModal {
   private selectedColor = CATEGORY_PRESETS[0].color;
   private selectedCategory = CATEGORY_PRESETS[0].name;
   private isDirty = false;
-  private onKeyBound: (e: KeyboardEvent) => void;
 
   constructor(
     onSaved: () => Promise<void>,
@@ -49,24 +50,9 @@ export class EventModal {
     this.onOpenNote = onOpenNote;
     this.onComplete = onComplete;
     this.onCreateMeetingNote = onCreateMeetingNote;
-    this.overlay = document.createElement("div");
-    this.overlay.className = "modal-overlay hidden";
-    document.body.appendChild(this.overlay);
-
-    this.onKeyBound = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !this.overlay.classList.contains("hidden")) {
-        e.preventDefault();
-        void this.requestClose();
-      }
-    };
-    document.addEventListener("keydown", this.onKeyBound);
-
-    this.overlay.addEventListener("click", (e) => {
-      if (e.target === this.overlay) void this.requestClose();
-    });
   }
 
-  public open(defaults: EventModalDefaults, notes: Note[]): void {
+  public open(defaults: EventModalDefaults, notes: NoteSummary[]): void {
     this.editingEvent = defaults.event ?? null;
     this.isDirty = false;
     const ev = this.editingEvent;
@@ -99,14 +85,14 @@ export class EventModal {
     const initialDesc = ev?.description ?? defaults.prefillDescription ?? "";
 
     this.overlay.innerHTML = `
-      <div class="modal-card event-modal-card" role="dialog" aria-modal="true">
+      <div class="modal-card event-modal-card">
         <div class="modal-header">
           <h3>${ev ? "Editar recordatorio" : "Nuevo recordatorio"}</h3>
-          <button class="icon-btn-xs" id="ev-close-btn" title="Cerrar (Esc)">${icons.close(15)}</button>
+          <button class="icon-btn-xs" id="ev-close-btn" title="Cerrar (Esc)" aria-label="Cerrar">${icons.close(15)}</button>
         </div>
         <form id="ev-form" class="modal-body">
           <div class="form-field">
-            <input id="ev-title" class="input-title" type="text" required placeholder="Añade un título..." value="${escapeHtml(initialTitle)}" />
+            <input id="ev-title" class="input-title" type="text" required aria-label="Título del recordatorio" placeholder="Añade un título..." value="${escapeHtml(initialTitle)}" />
           </div>
 
           ${
@@ -141,11 +127,11 @@ export class EventModal {
           </div>
 
           <div class="form-field">
-            <label>Categoría y color</label>
-            <div class="category-swatches" id="ev-category-swatches">
+            <span class="field-label">Categoría y color</span>
+            <div class="category-swatches" id="ev-category-swatches" role="group" aria-label="Categoría y color">
               ${CATEGORY_PRESETS.map(
                 (p) => `
-                  <button type="button" class="cat-swatch ${this.selectedColor === p.color ? "active" : ""}" data-color="${p.color}" data-cat="${p.name}">
+                  <button type="button" aria-pressed="${this.selectedColor === p.color}" class="cat-swatch ${this.selectedColor === p.color ? "active" : ""}" data-color="${p.color}" data-cat="${p.name}">
                     <span class="dot" style="background:${p.color}"></span>
                     <span>${p.name}</span>
                   </button>`
@@ -222,11 +208,10 @@ export class EventModal {
       </div>
     `;
 
-    this.overlay.classList.remove("hidden");
+    openModal(this.overlay, { onDismiss: () => void this.requestClose(), focus: "#ev-title" });
 
     const titleInput = this.overlay.querySelector<HTMLInputElement>("#ev-title")!;
     const formEl = this.overlay.querySelector<HTMLFormElement>("#ev-form")!;
-    titleInput.focus();
 
     formEl.addEventListener("input", () => {
       this.isDirty = true;
@@ -310,8 +295,10 @@ export class EventModal {
         this.isDirty = true;
         this.selectedColor = btn.dataset.color!;
         this.selectedCategory = btn.dataset.cat!;
-        this.overlay.querySelectorAll(".cat-swatch").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        this.overlay.querySelectorAll(".cat-swatch").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
       });
     });
 
@@ -494,7 +481,7 @@ export class EventModal {
   }
 
   public close(): void {
-    this.overlay.classList.add("hidden");
+    closeModal(this.overlay);
     this.editingEvent = null;
     this.isDirty = false;
   }

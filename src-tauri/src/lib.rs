@@ -9,10 +9,12 @@ mod scheduler;
 mod startup_error;
 mod tray;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tauri::{
-    Manager, PhysicalPosition, PhysicalSize, WebviewWindowBuilder, Window, WindowEvent,
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindowBuilder, Window, WindowEvent,
 };
 
 use crate::commands::AppState;
@@ -50,6 +52,39 @@ fn persist_window_geometry(window: &Window, db: &Database) {
     }
 }
 
+/// Stores the geometry once the window has been still for a moment: moving or resizing it sends
+/// dozens of events per second.
+fn persist_window_geometry_later(window: &Window) {
+    static LAST_CHANGE: AtomicU64 = AtomicU64::new(0);
+    let change = LAST_CHANGE.fetch_add(1, Ordering::SeqCst) + 1;
+    let window = window.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        if LAST_CHANGE.load(Ordering::SeqCst) == change {
+            persist_window_geometry(&window, &window.state::<AppState>().db);
+        }
+    });
+}
+
+/// Answers `http://minerva-asset.localhost/<sha256>`.
+fn attachment_response(app: &AppHandle, path: &str) -> tauri::http::Response<Vec<u8>> {
+    let hash = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    app.try_state::<AppState>()
+        .and_then(|state| state.db.resolve_attachment_bytes(hash).ok())
+        .and_then(|(bytes, mime, _)| {
+            tauri::http::Response::builder()
+                .header("Content-Type", mime)
+                .header("Cache-Control", "public, max-age=31536000, immutable")
+                .body(bytes)
+                .ok()
+        })
+        .unwrap_or_else(|| {
+            let mut missing = tauri::http::Response::new(Vec::new());
+            *missing.status_mut() = tauri::http::StatusCode::NOT_FOUND;
+            missing
+        })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
@@ -73,25 +108,12 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .register_uri_scheme_protocol("minerva-asset", |ctx, request| {
-            let path = request.uri().path().trim_start_matches('/');
-            let hash = path.split('/').next().unwrap_or("");
-            if let Some(state) = ctx.app_handle().try_state::<AppState>() {
-                if let Ok((bytes, mime, _)) = state.db.resolve_attachment_bytes(hash) {
-                    if let Ok(resp) = tauri::http::Response::builder()
-                        .status(200)
-                        .header("Content-Type", mime)
-                        .header("Cache-Control", "public, max-age=31536000, immutable")
-                        .body(bytes)
-                    {
-                        return resp;
-                    }
-                }
-            }
-            tauri::http::Response::builder()
-                .status(404)
-                .body(Vec::new())
-                .unwrap()
+        // Outside the main thread: a large image must not stop the window
+        .register_asynchronous_uri_scheme_protocol("minerva-asset", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(attachment_response(&app, request.uri().path()));
+            });
         })
         .setup(|app| {
             let data_dir = app
@@ -135,6 +157,7 @@ pub fn run() {
             app.manage(AppState {
                 db: db.clone(),
                 restore_outcome: Mutex::new(restore_outcome),
+                created_paths: Mutex::default(),
             });
 
             // `create: false` in tauri.conf.json: the interface needs the database already open
@@ -182,10 +205,7 @@ pub fn run() {
         // The PDF export uses a temporary window that must close and not store its geometry
         .on_window_event(|window, event| match event {
             _ if window.label() != "main" => {}
-            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-                let state = window.state::<AppState>();
-                persist_window_geometry(window, &state.db);
-            }
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) => persist_window_geometry_later(window),
             WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 persist_window_geometry(window, &state.db);
@@ -212,6 +232,7 @@ pub fn run() {
             commands::delete_folder,
             commands::list_notes,
             commands::list_trashed_notes,
+            commands::list_backlinks,
             commands::get_note,
             commands::create_note,
             commands::update_note,

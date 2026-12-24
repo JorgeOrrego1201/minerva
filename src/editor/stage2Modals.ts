@@ -2,6 +2,7 @@ import { api } from "../api";
 import type { Folder, GlobalSearchHit } from "../types";
 import { escapeHtml, formatRelativeDateEs } from "../utils/date";
 import { icons } from "../utils/icons";
+import { closeModal, createModal, openModal } from "../utils/modal";
 import { getPlainLanguageBadge } from "./plainEditor";
 
 // ==================== SPECIAL SYMBOLS PICKER ====================
@@ -26,13 +27,12 @@ const SYMBOL_GROUPS: Array<{ title: string; symbols: string[] }> = [
 ];
 
 export function openSymbolsPickerModal(onInsert: (symbol: string) => void): void {
-  const overlay = document.createElement("div");
-  overlay.className = "modal-overlay";
+  const overlay = createModal();
   overlay.innerHTML = `
-    <div class="modal-card modal-card-sm" role="dialog" aria-modal="true" aria-label="Insertar símbolo especial">
+    <div class="modal-card modal-card-sm">
       <div class="modal-header">
         <h3>Insertar símbolo especial</h3>
-        <button type="button" class="icon-btn-xs" data-close title="Cerrar (Esc)">${icons.close(14)}</button>
+        <button type="button" class="icon-btn-xs" data-close title="Cerrar (Esc)" aria-label="Cerrar">${icons.close(14)}</button>
       </div>
       <div class="modal-body symbols-modal-body">
         ${SYMBOL_GROUPS.map(
@@ -54,15 +54,8 @@ export function openSymbolsPickerModal(onInsert: (symbol: string) => void): void
   `;
 
   const close = () => {
-    document.removeEventListener("keydown", onKey);
-    overlay.remove();
+    closeModal(overlay);
   };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") close();
-  };
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
   overlay.querySelector("[data-close]")!.addEventListener("click", close);
   overlay.querySelectorAll<HTMLButtonElement>("[data-sym]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -72,24 +65,22 @@ export function openSymbolsPickerModal(onInsert: (symbol: string) => void): void
     });
   });
 
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(overlay);
+  openModal(overlay, { onDismiss: close, focus: "[data-sym]" });
 }
 
 // ==================== ADD COMMENT MODAL ====================
 
 export function promptCommentDialog(quote: string): Promise<string | null> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
           <div class="modal-title-inline">
             ${icons.messageSquare(15)}
             <h3>Añadir comentario marginal</h3>
           </div>
-          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
+          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="comment-dialog-form">
           ${
@@ -113,16 +104,9 @@ export function promptCommentDialog(quote: string): Promise<string | null> {
     `;
 
     const cleanup = (val: string | null) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(val);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(null);
-    };
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((el) => {
       el.addEventListener("click", () => cleanup(null));
     });
@@ -135,9 +119,7 @@ export function promptCommentDialog(quote: string): Promise<string | null> {
       cleanup(body);
     });
 
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    ta.focus();
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: "#cmt-body" });
   });
 }
 
@@ -154,9 +136,9 @@ export function openGlobalSearchModal(
   folders: Folder[],
   onSelectHit: (noteId: string, query: string) => void
 ): void {
-  const existing = document.querySelector("#minerva-global-search-overlay");
+  const existing = document.querySelector<HTMLDialogElement>("#minerva-global-search-overlay");
   if (existing) {
-    existing.remove();
+    closeModal(existing);
     return;
   }
 
@@ -165,17 +147,16 @@ export function openGlobalSearchModal(
   let selectedIdx = 0;
   let timer: number | null = null;
 
-  const overlay = document.createElement("div");
+  const overlay = createModal();
   overlay.id = "minerva-global-search-overlay";
-  overlay.className = "modal-overlay";
   overlay.innerHTML = `
-    <div class="modal-card modal-card-md global-search-card" role="dialog" aria-modal="true" aria-label="Buscar en todas las notas">
+    <div class="modal-card modal-card-md global-search-card">
       <div class="palette-search-row">
         <span class="palette-icon">${icons.search(16)}</span>
-        <input id="gs-input" class="palette-input" type="text" placeholder="Buscar texto en todas las notas (FTS5)..." autocomplete="off" />
+        <input id="gs-input" class="palette-input" type="text" placeholder="Buscar texto en todas las notas..." autocomplete="off" role="combobox" aria-label="Buscar texto en todas las notas" aria-expanded="true" aria-autocomplete="list" aria-controls="gs-list" />
         <kbd class="palette-kbd">Esc</kbd>
       </div>
-      <div class="gs-results" id="gs-results">
+      <div class="gs-results" id="gs-results" tabindex="0">
         <div class="gs-empty">Escribe una o más palabras para buscar en todas tus notas con extractos resaltados.</div>
       </div>
       <div class="palette-footer">
@@ -190,11 +171,25 @@ export function openGlobalSearchModal(
 
   const close = () => {
     if (timer) window.clearTimeout(timer);
-    document.removeEventListener("keydown", onKey);
-    overlay.remove();
+    closeModal(overlay);
+  };
+
+  const markActive = () => {
+    input.setAttribute("aria-activedescendant", `gs-opt-${selectedIdx}`);
+    resultsEl.querySelectorAll<HTMLElement>(".gs-hit-item").forEach((el, idx) => {
+      el.classList.toggle("selected", idx === selectedIdx);
+      el.setAttribute("aria-selected", String(idx === selectedIdx));
+    });
+  };
+
+  const moveActive = (step: number) => {
+    selectedIdx = (selectedIdx + step + hits.length) % hits.length;
+    markActive();
+    resultsEl.querySelector(".gs-hit-item.selected")?.scrollIntoView({ block: "nearest" });
   };
 
   const renderResults = () => {
+    input.removeAttribute("aria-activedescendant");
     const q = input.value.trim();
     if (!q) {
       resultsEl.innerHTML = `<div class="gs-empty">Escribe una o más palabras para buscar en todas tus notas con extractos resaltados.</div>`;
@@ -205,7 +200,7 @@ export function openGlobalSearchModal(
       return;
     }
 
-    resultsEl.innerHTML = hits
+    const options = hits
       .map((h, i) => {
         const folder = h.folderId ? folderMap.get(h.folderId) : null;
         const badge =
@@ -213,7 +208,7 @@ export function openGlobalSearchModal(
             ? `<span class="note-mode-badge">${escapeHtml(getPlainLanguageBadge(h.plainLanguage))}</span>`
             : "";
         return `
-          <button type="button" class="gs-hit-item ${i === selectedIdx ? "selected" : ""}" data-gs-idx="${i}">
+          <div role="option" id="gs-opt-${i}" class="gs-hit-item" data-gs-idx="${i}">
             <div class="gs-hit-head">
               <span class="gs-hit-title">${escapeHtml(h.title || "Sin título")}</span>
               <span class="gs-hit-right">
@@ -223,16 +218,16 @@ export function openGlobalSearchModal(
               </span>
             </div>
             <div class="gs-hit-snippet">${formatSafeFtsSnippet(h.snippet || "")}</div>
-          </button>`;
+          </div>`;
       })
       .join("");
+    resultsEl.innerHTML = `<div id="gs-list" class="gs-list" role="listbox" aria-label="Resultados">${options}</div>`;
+    markActive();
 
-    resultsEl.querySelectorAll<HTMLButtonElement>("[data-gs-idx]").forEach((btn) => {
+    resultsEl.querySelectorAll<HTMLElement>("[data-gs-idx]").forEach((btn) => {
       btn.addEventListener("mouseenter", () => {
         selectedIdx = Number(btn.dataset.gsIdx);
-        resultsEl
-          .querySelectorAll(".gs-hit-item")
-          .forEach((el, idx) => el.classList.toggle("selected", idx === selectedIdx));
+        markActive();
       });
       btn.addEventListener("click", () => {
         const hit = hits[Number(btn.dataset.gsIdx)];
@@ -269,17 +264,12 @@ export function openGlobalSearchModal(
   });
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "ArrowDown" && hits.length > 0) {
       e.preventDefault();
-      close();
-    } else if (e.key === "ArrowDown" && hits.length > 0) {
-      e.preventDefault();
-      selectedIdx = (selectedIdx + 1) % hits.length;
-      renderResults();
+      moveActive(1);
     } else if (e.key === "ArrowUp" && hits.length > 0) {
       e.preventDefault();
-      selectedIdx = (selectedIdx - 1 + hits.length) % hits.length;
-      renderResults();
+      moveActive(-1);
     } else if (e.key === "Enter" && hits[selectedIdx]) {
       e.preventDefault();
       const hit = hits[selectedIdx];
@@ -289,11 +279,7 @@ export function openGlobalSearchModal(
     }
   };
 
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
 
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(overlay);
-  input.focus();
+  overlay.addEventListener("keydown", onKey);
+  openModal(overlay, { onDismiss: close, focus: "#gs-input", label: "Buscar en todas las notas" });
 }

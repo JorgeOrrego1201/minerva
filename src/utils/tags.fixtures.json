@@ -1,0 +1,9 @@
+[
+  { "text": "", "tags": [] },
+  { "text": "#Trabajo reunión #trabajo (#Año-2026)", "tags": ["trabajo", "año-2026"] },
+  { "text": "color #fff y #2563eb, pero #facade1 sí", "tags": ["facade1"] },
+  { "text": "a#no ##tampoco #x #ab", "tags": ["ab"] },
+  { "text": "línea\n#idea_1.\t#ÁREA", "tags": ["idea_1", "área"] },
+  { "text": "#aaaaaaaaaabbbbbbbbbbccccccccccddddd fin", "tags": ["aaaaaaaaaabbbbbbbbbbccccccccccdd"] },
+  { "text": "#uno#dos #tres/cuatro", "tags": ["uno", "tres"] }
+]

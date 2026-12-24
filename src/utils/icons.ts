@@ -3,10 +3,12 @@ const svg = (body: string, size = 16) =>
 
 export const icons = {
   // Navigation & App chrome
+  // Same drawing as src-tauri/icons/icon-small.svg, with its own colours in both themes
   minervaMark: (size = 22) =>
-    `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" aria-hidden="true">
-      <path d="M4.5 18.5V6.2L12 13.4L19.5 6.2V18.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="12" cy="5.2" r="1.7" fill="#F59E0B"/>
+    `<svg viewBox="0 0 64 64" width="${size}" height="${size}" fill="none" aria-hidden="true">
+      <rect x="2.5" y="2.5" width="59" height="59" rx="12" fill="#FFFFFF" stroke="#37352F" stroke-width="5"/>
+      <path d="M16.5 48.5V24L32 39L47.5 24V48.5" stroke="#37352F" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="32" cy="19" r="6.5" fill="#CB4039"/>
     </svg>`,
   notes: (s = 20) =>
     svg(
@@ -167,6 +169,9 @@ export const icons = {
     svg(`<path d="M2 19V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>`, s),
   calendarPlus: (s = 14) =>
     svg(`<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>`, s),
+  searchAll: (s = 16) =>
+    svg(`<path d="M4 5h16M4 10h6M4 15h5"/><circle cx="15.5" cy="14.5" r="4"/><path d="m21 20-2.6-2.6"/>`, s),
+  chevronsRight: (s = 16) => svg(`<path d="m7 6 6 6-6 6M13 6l6 6-6 6"/>`, s),
   sparkles: (s = 14) =>
     svg(`<path d="m12 3-1.9 5.1L5 10l5.1 1.9L12 17l1.9-5.1L19 10l-5.1-1.9Z"/>`, s),
   zipBox: (s = 15) =>

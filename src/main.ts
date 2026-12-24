@@ -7,9 +7,17 @@ import { CommandPalette } from "./utils/commandPalette";
 import { escapeHtml, formatBytes, formatEventTimeEs, formatFullDateEs, formatTimeHM, parseLocalIso, toDateKey } from "./utils/date";
 import { confirmDialog, openShortcutsHelpModal, showStatusToast } from "./utils/dialogs";
 import { icons } from "./utils/icons";
+import { closeModal, createModal, isModalOpen, openModal } from "./utils/modal";
 import { playAlertChime } from "./utils/sound";
 
 type ActiveTab = "notes" | "calendar";
+
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+function resolveTheme(setting: AppSettings["theme"]): "light" | "dark" {
+  if (setting === "system") return systemDark.matches ? "dark" : "light";
+  return setting === "dark" ? "dark" : "light";
+}
 
 class MinervaApp {
   private activeTab: ActiveTab = "notes";
@@ -37,7 +45,7 @@ class MinervaApp {
   private calendarRoot!: HTMLElement;
   private agendaBadgeEl!: HTMLElement;
   private alertStackEl!: HTMLElement;
-  private settingsOverlay!: HTMLElement;
+  private settingsOverlay = createModal();
 
   public async init(): Promise<void> {
     this.renderAppShell();
@@ -81,6 +89,8 @@ class MinervaApp {
         return this.notesView.createNoteFromMeetingEvent(ev);
       }
     );
+
+    this.mountNav();
 
     await Promise.all([this.notesView.load(), this.calendarView.load()]);
 
@@ -151,32 +161,28 @@ class MinervaApp {
     const app = document.querySelector<HTMLElement>("#app")!;
     app.innerHTML = `
       <div class="app-shell" id="app-shell">
-        <nav class="nav-rail" aria-label="Navegación principal">
-          <div class="rail-brand" title="Minerva — Notas y Recordatorios">
-            ${icons.minervaMark(21)}
-          </div>
-
-          <div class="rail-tabs">
-            <button class="rail-btn active" id="tab-notes" data-tab="notes" title="Notas (Ctrl+1)">
-              ${icons.notes(19)}
-              <span>Notas</span>
+        <div class="hidden">
+          <nav class="app-nav" id="app-nav" aria-label="Navegación principal">
+            <div class="app-brand">${icons.minervaMark(24)} Minerva</div>
+            <button class="side-row" id="btn-quick-palette" title="Buscar notas, recordatorios y acciones (Ctrl+K)">
+              ${icons.search(16)} <span class="side-row-label">Buscar</span> <span class="side-row-hint">Ctrl K</span>
             </button>
-
-            <button class="rail-btn" id="tab-calendar" data-tab="calendar" title="Calendario y Recordatorios (Ctrl+2)">
-              <span class="rail-badge hidden" id="agenda-today-badge">0</span>
-              ${icons.calendar(19)}
-              <span>Agenda</span>
+            <button class="side-row active" id="tab-notes" data-tab="notes" aria-current="page" title="Notas (Ctrl+1)">
+              ${icons.notes(16)} <span class="side-row-label">Notas</span>
             </button>
-          </div>
+            <button class="side-row" id="tab-calendar" data-tab="calendar" title="Calendario y recordatorios (Ctrl+2)">
+              ${icons.calendar(16)} <span class="side-row-label">Agenda</span>
+              <span class="side-badge hidden" id="agenda-today-badge" title="Pendientes para hoy">0</span>
+            </button>
+          </nav>
 
-          <div class="rail-bottom">
-            <button class="rail-icon-btn" id="btn-focus-mode" title="Modo enfoque: ocultar todos los menús laterales (Ctrl+Shift+\\)">${icons.maximizeFocus(17)}</button>
-            <button class="rail-icon-btn" id="btn-quick-palette" title="Paleta rápida (Ctrl+K)">${icons.search(17)}</button>
-            <button class="rail-icon-btn" id="btn-theme-toggle" title="Cambiar a tema oscuro">${icons.moon(17)}</button>
-            <button class="rail-icon-btn" id="btn-help-shortcuts" title="Guía rápida y atajos de teclado (F1)">${icons.helpCircle(17)}</button>
-            <button class="rail-icon-btn" id="btn-settings" title="Preferencias y copias de seguridad">${icons.settings(17)}</button>
+          <div class="app-nav-footer" id="app-nav-footer" role="group" aria-label="Opciones de Minerva">
+            <button class="icon-btn" id="btn-settings" title="Preferencias y copias de seguridad" aria-label="Preferencias">${icons.settings(16)}</button>
+            <button class="icon-btn" id="btn-theme-toggle" title="Cambiar a tema oscuro">${icons.moon(16)}</button>
+            <button class="icon-btn" id="btn-focus-mode" title="Modo enfoque: ocultar los menús (Ctrl+Shift+\\)" aria-label="Modo enfoque">${icons.maximizeFocus(16)}</button>
+            <button class="icon-btn" id="btn-help-shortcuts" title="Guía rápida y atajos de teclado (F1)" aria-label="Ayuda y atajos">${icons.helpCircle(16)}</button>
           </div>
-        </nav>
+        </div>
 
         <main class="workspace-container">
           <div id="view-notes" class="workspace-view is-active"></div>
@@ -188,7 +194,6 @@ class MinervaApp {
         ${icons.panelLeft(14)} <span>Mostrar menús</span>
       </button>
       <div id="alert-toast-stack" class="alert-toast-stack" aria-live="polite"></div>
-      <div id="settings-overlay" class="modal-overlay hidden"></div>
     `;
 
     this.appShellEl = document.querySelector("#app-shell")!;
@@ -198,7 +203,20 @@ class MinervaApp {
     this.calendarRoot = document.querySelector("#view-calendar")!;
     this.agendaBadgeEl = document.querySelector("#agenda-today-badge")!;
     this.alertStackEl = document.querySelector("#alert-toast-stack")!;
-    this.settingsOverlay = document.querySelector("#settings-overlay")!;
+  }
+
+  /** The navigation is part of the sidebar of the view on screen: it moves with it. */
+  private mountNav(): void {
+    const view = this.activeTab === "notes" ? this.notesRoot : this.calendarRoot;
+    const focused = document.activeElement as HTMLElement | null;
+    const slots = [
+      ["top", document.querySelector("#app-nav")!],
+      ["bottom", document.querySelector("#app-nav-footer")!],
+    ] as const;
+    slots.forEach(([place, nav]) => {
+      view.querySelector(`[data-nav-slot="${place}"]`)!.appendChild(nav);
+      if (focused && nav.contains(focused)) focused.focus({ preventScroll: true });
+    });
   }
 
   private bindGlobalEvents(): void {
@@ -221,7 +239,7 @@ class MinervaApp {
     });
 
     document.querySelector("#btn-theme-toggle")!.addEventListener("click", async () => {
-      const next = this.settings.theme === "dark" ? "light" : "dark";
+      const next = resolveTheme(this.settings.theme) === "dark" ? "light" : "dark";
       this.settings = { ...this.settings, theme: next };
       this.applyTheme(next);
       await api.updateSettings(this.settings);
@@ -235,14 +253,11 @@ class MinervaApp {
       void this.openSettingsModal();
     });
 
-    this.settingsOverlay.addEventListener("click", (e) => {
-      if (e.target === this.settingsOverlay) void this.requestCloseSettings();
-    });
+    systemDark.addEventListener("change", () => this.applyTheme(this.settings.theme));
 
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !this.settingsOverlay.classList.contains("hidden")) {
-        e.preventDefault();
-        void this.requestCloseSettings();
+      if (isModalOpen()) {
+        this.handleKeyWithModal(e);
         return;
       }
       if (e.key === "F1") {
@@ -300,6 +315,19 @@ class MinervaApp {
         this.notesView.adjustZoom("reset");
       }
     });
+  }
+
+  /** Shortcuts would act behind the modal. Only the ones that close their own keep working. */
+  private handleKeyWithModal(e: KeyboardEvent): void {
+    const key = e.key.toLowerCase();
+    if (e.key === "F1") {
+      e.preventDefault();
+      if (document.querySelector("#minerva-help-overlay")) openShortcutsHelpModal();
+    } else if ((e.ctrlKey || e.metaKey) && (e.code === "Backslash" || "kns12foh=+-0\\".includes(key))) {
+      // The WebView has its own actions for some of these (search, save, zoom)
+      e.preventDefault();
+      if (key === "k" && this.palette.isOpen()) this.palette.close();
+    }
   }
 
   private async bindTauriListeners(): Promise<void> {
@@ -428,21 +456,30 @@ class MinervaApp {
     outgoing.classList.add("hidden");
 
     incoming.classList.remove("hidden", "is-active");
+    this.notesView.hideFloatingBars();
+    // One sidebar for the user: both views show it or hide it together
+    if (tab === "notes") this.notesView.toggleSidebar(this.calendarView.isSidebarCollapsed());
+    else this.calendarView.toggleSidebar(this.notesView.isSidebarCollapsed());
+    // After showing the sidebar: a hidden one can't take the focus
+    this.mountNav();
     void incoming.offsetWidth;
     incoming.classList.add("is-active");
 
     document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tab);
+      if (b.dataset.tab === tab) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
     });
     if (tab === "calendar") {
       void this.calendarView.refresh();
     }
   }
 
-  private applyTheme(theme: "light" | "dark"): void {
+  private applyTheme(setting: AppSettings["theme"]): void {
+    const theme = resolveTheme(setting);
     document.documentElement.setAttribute("data-theme", theme);
     if (this.themeToggleBtnEl) {
-      this.themeToggleBtnEl.innerHTML = theme === "dark" ? icons.sunMoon(17) : icons.moon(17);
+      this.themeToggleBtnEl.innerHTML = theme === "dark" ? icons.sunMoon(16) : icons.moon(16);
       this.themeToggleBtnEl.title =
         theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro";
     }
@@ -460,7 +497,7 @@ class MinervaApp {
       if (!ok) return;
     }
     this.settingsDirty = false;
-    this.settingsOverlay.classList.add("hidden");
+    closeModal(this.settingsOverlay);
   }
 
   private showReminderAlertToast(ev: ReminderEvent): void {
@@ -476,7 +513,7 @@ class MinervaApp {
     card.innerHTML = `
       <div class="alert-toast-head">
         <span class="alert-bell">${icons.bell(13)} Recordatorio</span>
-        <button class="icon-btn-xs" data-dismiss title="Descartar">${icons.close(13)}</button>
+        <button class="icon-btn-xs" data-dismiss title="Descartar" aria-label="Descartar">${icons.close(13)}</button>
       </div>
       <div class="alert-toast-title">${escapeHtml(ev.title)}</div>
       <div class="alert-toast-meta">${timeStr} · ${escapeHtml(ev.category)}</div>
@@ -516,6 +553,29 @@ class MinervaApp {
     this.alertStackEl.appendChild(card);
   }
 
+  private bindSettingsTabs(): void {
+    const tabs = [...this.settingsOverlay.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const select = (tab: HTMLButtonElement) => {
+      tabs.forEach((t) => {
+        t.setAttribute("aria-selected", String(t === tab));
+        t.tabIndex = t === tab ? 0 : -1;
+        this.settingsOverlay
+          .querySelector(`#${t.getAttribute("aria-controls")}`)!
+          .classList.toggle("is-active", t === tab);
+      });
+      this.settingsOverlay.querySelector(".settings-panels")!.scrollTop = 0;
+      tab.focus();
+    };
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => select(tab));
+      tab.addEventListener("keydown", (e) => {
+        const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+        if (step) e.preventDefault();
+        if (step) select(tabs[(i + step + tabs.length) % tabs.length]);
+      });
+    });
+  }
+
   private async openSettingsModal(): Promise<void> {
     const [dataInfo, autostartEnabled, resolvedExportDir] = await Promise.all([
       api.getDataInfo(),
@@ -530,42 +590,31 @@ class MinervaApp {
     this.settingsDirty = false;
 
     this.settingsOverlay.innerHTML = `
-      <div class="modal-card modal-card-md">
+      <div class="modal-card modal-card-md settings-card">
         <div class="modal-header">
-          <h3>Preferencias de Minerva</h3>
-          <button class="icon-btn-xs" id="set-close">${icons.close(15)}</button>
+          <h3>Preferencias</h3>
+          <button class="icon-btn-xs" id="set-close" title="Cerrar (Esc)" aria-label="Cerrar">${icons.close(15)}</button>
         </div>
-        <div class="modal-body">
+        <div class="settings-layout">
+        <div class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="Secciones de preferencias">
+          <button type="button" class="settings-tab" role="tab" id="set-tab-general" aria-controls="set-panel-general" aria-selected="true">${icons.settings(15)} General</button>
+          <button type="button" class="settings-tab" role="tab" id="set-tab-editor" aria-controls="set-panel-editor" aria-selected="false" tabindex="-1">${icons.edit(15)} Editor</button>
+          <button type="button" class="settings-tab" role="tab" id="set-tab-reminders" aria-controls="set-panel-reminders" aria-selected="false" tabindex="-1">${icons.bell(15)} Recordatorios</button>
+          <button type="button" class="settings-tab" role="tab" id="set-tab-data" aria-controls="set-panel-data" aria-selected="false" tabindex="-1">${icons.zipBox(15)} Datos</button>
+        </div>
+        <div class="settings-panels">
+          <div class="modal-body is-active" role="tabpanel" id="set-panel-general" aria-labelledby="set-tab-general">
           <div class="setting-row">
             <div>
               <div class="setting-title">Tema de la interfaz</div>
-              <div class="setting-desc">Elige entre modo claro y modo oscuro</div>
+              <div class="setting-desc">Claro, oscuro o el mismo que uses en Windows</div>
             </div>
-            <select id="set-theme" class="select-compact">
+            <select id="set-theme" aria-label="Tema de la interfaz" class="select-compact">
               <option value="light" ${this.settings.theme === "light" ? "selected" : ""}>Claro</option>
               <option value="dark" ${this.settings.theme === "dark" ? "selected" : ""}>Oscuro</option>
+              <option value="system" ${this.settings.theme === "system" ? "selected" : ""}>Según el sistema</option>
             </select>
           </div>
-
-          <div class="setting-row">
-            <div>
-              <div class="setting-title">Estilo al crear una nota en blanco</div>
-              <div class="setting-desc">Elige si preguntar siempre entre Estilo Básico (Notepad++) y Completo (Word/Docs)</div>
-            </div>
-            <select id="set-default-note-mode" class="select-compact">
-              <option value="ask" ${this.settings.defaultNewNoteMode === "ask" ? "selected" : ""}>Preguntar siempre</option>
-              <option value="rich" ${this.settings.defaultNewNoteMode === "rich" ? "selected" : ""}>Estilo Completo</option>
-              <option value="plain" ${this.settings.defaultNewNoteMode === "plain" ? "selected" : ""}>Estilo Básico</option>
-            </select>
-          </div>
-
-          <label class="setting-row clickable">
-            <div>
-              <div class="setting-title">Corrector ortográfico en español</div>
-              <div class="setting-desc">Subraya errores ortográficos usando el corrector nativo del sistema</div>
-            </div>
-            <input type="checkbox" id="set-spellcheck" ${this.settings.spellcheckEnabled ? "checked" : ""} />
-          </label>
 
           <label class="setting-row clickable">
             <div>
@@ -582,7 +631,43 @@ class MinervaApp {
             </div>
             <input type="checkbox" id="set-tray" ${this.settings.minimizeToTray ? "checked" : ""} />
           </label>
+          </div>
+          <div class="modal-body" role="tabpanel" id="set-panel-editor" aria-labelledby="set-tab-editor">
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Estilo al crear una nota en blanco</div>
+              <div class="setting-desc">Elige si preguntar siempre entre Estilo Básico (Notepad++) y Completo (Word/Docs)</div>
+            </div>
+            <select id="set-default-note-mode" aria-label="Estilo al crear una nota en blanco" class="select-compact">
+              <option value="ask" ${this.settings.defaultNewNoteMode === "ask" ? "selected" : ""}>Preguntar siempre</option>
+              <option value="rich" ${this.settings.defaultNewNoteMode === "rich" ? "selected" : ""}>Estilo Completo</option>
+              <option value="plain" ${this.settings.defaultNewNoteMode === "plain" ? "selected" : ""}>Estilo Básico</option>
+            </select>
+          </div>
 
+          <label class="setting-row clickable">
+            <div>
+              <div class="setting-title">Corrector ortográfico en español</div>
+              <div class="setting-desc">Subraya errores ortográficos usando el corrector nativo del sistema</div>
+            </div>
+            <input type="checkbox" id="set-spellcheck" ${this.settings.spellcheckEnabled ? "checked" : ""} />
+          </label>
+
+          <div class="backup-box">
+            <div class="setting-title">Carpeta de exportaciones</div>
+            <div class="backup-meta">
+              <span>Destino predeterminado para exportaciones rápidas y Guardar como</span>
+              <code class="db-path-code" id="set-export-dir-code" title="${escapeHtml(pendingExportDir || resolvedExportDir)}">${escapeHtml(pendingExportDir || resolvedExportDir)}</code>
+            </div>
+            <div class="backup-actions">
+              <button class="btn btn-sm btn-ghost" id="btn-pick-export-dir">Cambiar carpeta</button>
+              <button class="btn btn-sm btn-ghost" id="btn-reset-export-dir">Predeterminada</button>
+              <button class="btn btn-sm btn-ghost" id="btn-open-export-dir">Abrir carpeta de exportaciones</button>
+              <button class="btn btn-sm btn-ghost" id="btn-settings-batch-export">Exportar en lote</button>
+            </div>
+          </div>
+          </div>
+          <div class="modal-body" role="tabpanel" id="set-panel-reminders" aria-labelledby="set-tab-reminders">
           <label class="setting-row clickable">
             <div>
               <div class="setting-title">Sonido en alertas de recordatorio</div>
@@ -598,21 +683,8 @@ class MinervaApp {
             </div>
             <button class="btn btn-sm btn-ghost" id="set-test-notif">Probar ahora</button>
           </div>
-
-          <div class="backup-box">
-            <div class="setting-title">Carpeta de exportaciones</div>
-            <div class="backup-meta">
-              <span>Destino predeterminado para exportaciones rápidas y Guardar como</span>
-              <code class="db-path-code" id="set-export-dir-code" title="${escapeHtml(pendingExportDir || resolvedExportDir)}">${escapeHtml(pendingExportDir || resolvedExportDir)}</code>
-            </div>
-            <div class="backup-actions">
-              <button class="btn btn-sm btn-ghost" id="btn-pick-export-dir">Cambiar carpeta</button>
-              <button class="btn btn-sm btn-ghost" id="btn-reset-export-dir">Predeterminada</button>
-              <button class="btn btn-sm btn-ghost" id="btn-open-export-dir">Abrir carpeta de exportaciones</button>
-              <button class="btn btn-sm btn-ghost" id="btn-settings-batch-export">Exportar en lote</button>
-            </div>
           </div>
-
+          <div class="modal-body" role="tabpanel" id="set-panel-data" aria-labelledby="set-tab-data">
           <div class="backup-box">
             <div class="setting-title">Datos locales y copias de seguridad</div>
             <div class="backup-meta">
@@ -637,16 +709,22 @@ class MinervaApp {
               <button class="btn btn-sm btn-ghost" id="btn-backup-json">Exportar datos (.json)</button>
             </div>
           </div>
-
-          <div class="modal-footer">
-            <span></span>
-            <button class="btn btn-primary" id="set-save">Guardar cambios</button>
           </div>
+        </div>
+        </div>
+        <div class="modal-footer">
+          <span></span>
+          <button class="btn btn-primary" id="set-save">Guardar cambios</button>
         </div>
       </div>
     `;
 
-    this.settingsOverlay.classList.remove("hidden");
+    openModal(this.settingsOverlay, {
+      onDismiss: () => void this.requestCloseSettings(),
+      focus: "#set-theme",
+    });
+
+    this.bindSettingsTabs();
 
     const exportDirCode = this.settingsOverlay.querySelector<HTMLElement>("#set-export-dir-code")!;
 
@@ -690,7 +768,7 @@ class MinervaApp {
     });
 
     this.settingsOverlay.querySelector("#btn-settings-batch-export")!.addEventListener("click", () => {
-      this.settingsOverlay.classList.add("hidden");
+      closeModal(this.settingsOverlay);
       void this.notesView.openBatchExport();
     });
 
@@ -725,7 +803,10 @@ class MinervaApp {
       });
     bindBackupButton(
       "#btn-backup-zip",
-      async () => announceBackup(await api.createFullBackupZip()),
+      async () => {
+        showStatusToast("Creando el respaldo. Puedes seguir usando Minerva.", "info");
+        announceBackup(await api.createFullBackupZip());
+      },
       "No se pudo crear el respaldo"
     );
     bindBackupButton(
@@ -763,7 +844,7 @@ class MinervaApp {
 
     this.settingsOverlay.querySelector("#set-save")!.addEventListener("click", async () => {
       const theme = this.settingsOverlay.querySelector<HTMLSelectElement>("#set-theme")!
-        .value as "light" | "dark";
+        .value as AppSettings["theme"];
       const defaultNewNoteMode = this.settingsOverlay.querySelector<HTMLSelectElement>(
         "#set-default-note-mode"
       )!.value as "ask" | "rich" | "plain";
@@ -797,7 +878,7 @@ class MinervaApp {
       }
 
       this.settingsDirty = false;
-      this.settingsOverlay.classList.add("hidden");
+      closeModal(this.settingsOverlay);
       showStatusToast("Preferencias guardadas", "success");
     });
   }

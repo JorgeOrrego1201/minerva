@@ -160,20 +160,20 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ### 8.1 Componente común de modal
 
-- [ ] **5.1** Crear `src/utils/modal.ts` con `<dialog>` y `showModal()`. Debe encargarse de foco inicial, contención, devolución del foco, nombre accesible y cierre.
-- [ ] **5.2** Hacer que `Esc` afecte solo al modal superior. En acciones destructivas, enfocar **Cancelar**.
-- [ ] **5.3** Desactivar los atajos globales mientras haya un modal abierto.
-- [ ] **5.4** Migrar todos los modales: `dialogs.ts`, `eventModal.ts`, Preferencias, paleta, historial, plantillas, `stage2Modals.ts` y `cryptoAndAttachmentsUi.ts`. Comprobar que los avisos siguen visibles por encima de `<dialog>`.
+- [x] **5.1** Crear `src/utils/modal.ts` con `<dialog>` y `showModal()`. Debe encargarse de foco inicial, contención, devolución del foco, nombre accesible y cierre.
+- [x] **5.2** Hacer que `Esc` afecte solo al modal superior. En acciones destructivas, enfocar **Cancelar**.
+- [x] **5.3** Desactivar los atajos globales mientras haya un modal abierto.
+- [x] **5.4** Migrar todos los modales: `dialogs.ts`, `eventModal.ts`, Preferencias, paleta, historial, plantillas, `stage2Modals.ts` y `cryptoAndAttachmentsUi.ts`. Comprobar que los avisos siguen visibles por encima de `<dialog>`.
 
 ### 8.2 Contraste y semántica
 
-- [ ] **5.5** Añadir `--on-accent` y ajustar botón principal, día actual, etiquetas, insignias verdes y eventos de otro mes hasta 4,5:1 en ambos temas.
-- [ ] **5.6** Poner nombre accesible a selectores, botones de cierre y casillas de tareas.
-- [ ] **5.7** Anunciar los avisos con `role="status"` y los errores con `role="alert"`.
-- [ ] **5.8** Aplicar el patrón `combobox` y `listbox` a la paleta. Ignorar tildes al buscar.
-- [ ] **5.9** Indicar la sección activa con `aria-current` y corregir las pestañas con botones anidados.
-- [ ] **5.10** Permitir abrir con teclado los eventos de Semana y Día. Mover y redimensionar ya tendrán alternativa en el formulario.
-- [ ] **5.11** Dar al menos 24 × 24 px, o separación equivalente, a los controles de zoom, tamaño de letra y eventos del mes.
+- [x] **5.5** Añadir `--on-accent` y ajustar botón principal, día actual, etiquetas, insignias verdes y eventos de otro mes hasta 4,5:1 en ambos temas.
+- [x] **5.6** Poner nombre accesible a selectores, botones de cierre y casillas de tareas.
+- [x] **5.7** Anunciar los avisos con `role="status"` y los errores con `role="alert"`.
+- [x] **5.8** Aplicar el patrón `combobox` y `listbox` a la paleta. Ignorar tildes al buscar.
+- [x] **5.9** Indicar la sección activa con `aria-current` y corregir las pestañas con botones anidados.
+- [x] **5.10** Permitir abrir con teclado los eventos de Semana y Día. Mover y redimensionar ya tendrán alternativa en el formulario.
+- [x] **5.11** Dar al menos 24 × 24 px, o separación equivalente, a los controles de zoom, tamaño de letra y eventos del mes.
 
 **Aceptación:** axe no muestra infracciones críticas ni graves en Notas, modo Básico, Mes, Semana, Agenda, Recordatorio, Preferencias y paleta, en ambos temas. Además, se completa con teclado y con Narrador el flujo de crear una nota y un recordatorio.
 
@@ -181,14 +181,14 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ## 9. Fase 6 — Diseño adaptable y pulido
 
-- [ ] **6.1** A 900×600, dar al título al menos 200 px y llevar acciones secundarias al menú **Más**.
-- [ ] **6.2** Mantener la barra de formato en una fila y mover a **Más** lo que no quepa, sin perder acceso con teclado.
-- [ ] **6.3** Ajustar la hoja al ancho disponible en ventanas pequeñas, sin alterar los márgenes de impresión.
-- [ ] **6.4** Dividir Preferencias en **General**, **Editor**, **Recordatorios** y **Datos**, con el botón de guardar siempre visible.
-- [ ] **6.5** Añadir el tema **Según el sistema** y mantener la elección actual de cada usuario.
-- [ ] **6.6** Reducir los 20 tamaños de letra a unos 6 mediante variables, con 12 px como mínimo general. Unificar también los radios.
-- [ ] **6.7** Mostrar los eventos cortos en una sola línea con hora y título.
-- [ ] **6.8** Cambiar el icono de búsqueda global y corregir las mayúsculas de las fechas en Agenda.
+- [x] **6.1** A 900×600, dar al título al menos 200 px y llevar acciones secundarias al menú **Más**.
+- [x] **6.2** Mantener la barra de formato en una fila y mover a **Más** lo que no quepa, sin perder acceso con teclado.
+- [x] **6.3** Ajustar la hoja al ancho disponible en ventanas pequeñas, sin alterar los márgenes de impresión.
+- [x] **6.4** Dividir Preferencias en **General**, **Editor**, **Recordatorios** y **Datos**, con el botón de guardar siempre visible.
+- [x] **6.5** Añadir el tema **Según el sistema** y mantener la elección actual de cada usuario.
+- [x] **6.6** Reducir los 20 tamaños de letra a unos 6 mediante variables, con 12 px como mínimo general. Unificar también los radios.
+- [x] **6.7** Mostrar los eventos cortos en una sola línea con hora y título.
+- [x] **6.8** Cambiar el icono de búsqueda global y corregir las mayúsculas de las fechas en Agenda.
 
 **Aceptación:** sin recortes a 900×600, 1280×820 y 1920×1080, en ambos temas y con Windows al 100 % y 150 %.
 
@@ -196,14 +196,14 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ## 10. Fase 7 — Rendimiento, seguridad y estructura
 
-- [ ] **7.1** Mover respaldo, importación, exportación en lote y cifrado a `spawn_blocking`. Mostrar progreso e impedir ejecuciones duplicadas.
-- [ ] **7.2** Crear un resumen de nota para la lista, sin contenido completo. Debe incluir extracto, etiquetas y si contiene tareas.
-- [ ] **7.3** Resolver en el backend los enlaces entrantes y la búsqueda por contenido de la paleta. Hoy ambos dependen de tener todas las notas completas en memoria.
-- [ ] **7.4** Tras autoguardar, actualizar solo la nota modificada. Virtualizar la lista únicamente si las mediciones siguen siendo malas.
-- [ ] **7.5** Agrupar la escritura de la posición de la ventana, que ahora se guarda en cada evento de movimiento.
-- [ ] **7.6** Activar la CSP. Partir de `default-src 'self'` y permitir solo IPC, `minerva-asset`, `data:` y `blob:` donde se necesiten. Probar en la app compilada, incluidos pegado de imágenes, PDF e impresión.
-- [ ] **7.7** Restringir `open_file_in_os` y `reveal_in_folder` a archivos exportados por Minerva o elegidos por el usuario. Pedir confirmación al abrir adjuntos ejecutables.
-- [ ] **7.8** Dividir `notesView.ts` en lista, barra de herramientas, búsqueda, carpetas y sesión de edición. Dividir `styles.css` por áreas. Hacerlo en cambios separados, sin modificar comportamiento.
+- [x] **7.1** Mover respaldo, importación, exportación en lote y cifrado a `spawn_blocking`. Mostrar progreso e impedir ejecuciones duplicadas.
+- [x] **7.2** Crear un resumen de nota para la lista, sin contenido completo. Debe incluir extracto, etiquetas y si contiene tareas.
+- [x] **7.3** Resolver en el backend los enlaces entrantes y la búsqueda por contenido de la paleta. Hoy ambos dependen de tener todas las notas completas en memoria.
+- [x] **7.4** Tras autoguardar, actualizar solo la nota modificada. Virtualizar la lista únicamente si las mediciones siguen siendo malas.
+- [x] **7.5** Agrupar la escritura de la posición de la ventana, que ahora se guarda en cada evento de movimiento.
+- [x] **7.6** Activar la CSP. Partir de `default-src 'self'` y permitir solo IPC, `minerva-asset`, `data:` y `blob:` donde se necesiten. Probar en la app compilada, incluidos pegado de imágenes, PDF e impresión.
+- [x] **7.7** Restringir `open_file_in_os` y `reveal_in_folder` a archivos exportados por Minerva o elegidos por el usuario. Pedir confirmación al abrir adjuntos ejecutables.
+- [x] **7.8** Dividir `notesView.ts` en lista, barra de herramientas, búsqueda, carpetas y sesión de edición. Dividir `styles.css` por áreas. Hacerlo en cambios separados, sin modificar comportamiento.
 
 **Aceptación:** con 1000 notas, autoguardar no bloquea la interfaz más de 50 ms; la ventana responde durante un respaldo con 500 MB de adjuntos, y la app compilada funciona sin errores de CSP.
 

@@ -26,6 +26,19 @@ export interface Note {
   updatedAt: string;
 }
 
+/** What the lists show of a note, without its content. */
+export interface NoteSummary extends Omit<Note, "contentHtml" | "contentPlain"> {
+  /** Start of the text. Empty for encrypted notes, like `tags` and `hasTasks`. */
+  excerpt: string;
+  tags: string[];
+  hasTasks: boolean;
+}
+
+export interface NoteLink {
+  id: string;
+  title: string;
+}
+
 export interface CreateNoteInput {
   folderId?: string | null;
   title?: string;
@@ -107,7 +120,7 @@ export interface UpdateEventInput {
 }
 
 export interface AppSettings {
-  theme: "light" | "dark";
+  theme: "light" | "dark" | "system";
   minimizeToTray: boolean;
   soundEnabled: boolean;
   exportDir: string | null;

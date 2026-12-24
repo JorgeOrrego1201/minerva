@@ -1,0 +1,191 @@
+/* ==================== STAGE 3 (v2.4): ENCRYPTION, ATTACHMENTS, SUBFOLDERS & FILTERS ==================== */
+
+/* Encrypted note gate, banner & badges */
+.encrypted-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px;
+  background: var(--blue-soft);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+
+.encrypted-banner > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.encrypted-gate {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: var(--bg-surface);
+}
+
+.encrypted-gate-card {
+  width: 100%;
+  max-width: 420px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.encrypted-gate-card h3 {
+  margin: 4px 0 0;
+  font-size: var(--fs-lg);
+}
+
+.encrypted-gate-card p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.encrypted-gate-form {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.encrypted-gate-form input {
+  flex: 1;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.encrypted-gate-form input:focus {
+  border-color: var(--accent);
+}
+
+.crypto-warning-box {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--yellow-soft);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.crypto-limits {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.crypto-limits ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.inline-form-error {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--danger);
+}
+
+.note-enc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+}
+
+.tab-enc-dot {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Deduplicated Attachments Strip */
+.attachments-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.attachments-strip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.attachments-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.attachment-open-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-xs);
+  padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.attachment-open-btn:hover {
+  background: var(--bg-hover);
+}
+
+.att-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.att-size {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.attachment-del-btn {
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  padding: 3px 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.attachment-del-btn:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}

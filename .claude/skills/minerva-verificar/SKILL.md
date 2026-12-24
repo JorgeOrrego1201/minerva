@@ -42,6 +42,7 @@ No cierres por tu cuenta una Minerva que ya estuviera abierta; pide al usuario q
 
 - **Editor:** nota Completa y Básica, solo lectura, papelera y cifrada (bloqueada y desbloqueada); cambiar de nota justo después de escribir; deshacer.
 - **Visual:** temas claro y oscuro, 900×600, zoom 75 % y 200 %, vista paginada y sin páginas.
+- **CSP:** solo se aplica en la app compilada. Tras tocar imágenes, estilos o exportación, busca avisos `Content Security Policy` en su consola.
 - **Exportación:** la misma nota abierta y en lote; siguen caminos distintos.
 - **Base de datos:** abrir una base creada con la versión anterior, usando una copia.
 

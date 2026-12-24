@@ -1,0 +1,276 @@
+/* Warm neutrals. Colour is kept for links, primary actions and states. */
+:root {
+  --bg-surface: #ffffff; /* Pages and main panels */
+  --bg-app: #f7f7f5; /* Inputs and quiet boxes */
+  --bg-desk: #f7f7f5; /* Around the A4 sheets */
+  --bg-sidebar: #f7f7f5;
+  --bg-toolbar: #ffffff;
+  --bg-elevated: #ffffff; /* Menus and modals */
+  --bg-subtle: #f1f1ef;
+  --bg-hover: rgba(55, 53, 47, 0.06);
+  --bg-selected: rgba(55, 53, 47, 0.1);
+  --text-primary: #37352f;
+  --text-secondary: #5a5853;
+  --text-muted: #6d6b66;
+  --border: #e9e9e7;
+  --border-strong: #d8d7d2;
+  --accent: #1c67ad; /* Text and lines */
+  --accent-hover: #17568f;
+  --accent-fill: #2170b8; /* Backgrounds, with --on-accent on top */
+  --accent-fill-hover: #1a5f9e;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(35, 131, 226, 0.12);
+  --danger: #b8352f;
+  --danger-fill: #cb4039;
+  --danger-soft: #fdebec;
+  --blue: #2a6488;
+  --blue-soft: #e7f3f8;
+  --green: #38704f;
+  --green-soft: #edf3ec;
+  --yellow: #855a10;
+  --yellow-soft: #fbf3db;
+  --mark: #fdecc8; /* Search matches */
+  --mark-active: #f5c26b;
+  --toast-bg: #37352f;
+  --code-bg: #f7f6f3;
+  --code-comment: #6f6d68;
+  --code-keyword: #7d4f9e;
+  --code-string: #38704f;
+  --code-number: #a4500f;
+  --code-title: #2a6488;
+  --code-type: #855a10;
+  --shadow-xs: 0 1px 2px rgba(15, 15, 15, 0.05);
+  --shadow-sm: 0 1px 3px rgba(15, 15, 15, 0.07);
+  --shadow-md: 0 0 0 1px rgba(15, 15, 15, 0.03), 0 3px 6px rgba(15, 15, 15, 0.06), 0 9px 24px rgba(15, 15, 15, 0.12);
+  /* Every size of the interface. The text of the notes has its own. */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 18px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --sidebar-width: 272px;
+  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-surface: #191919;
+  --bg-app: #202020;
+  --bg-desk: #121212;
+  --bg-sidebar: #202020;
+  --bg-toolbar: #191919;
+  --bg-elevated: #252525;
+  --bg-subtle: #2c2c2c;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-selected: rgba(255, 255, 255, 0.1);
+  --text-primary: #e3e2e0;
+  --text-secondary: #bdbbb7;
+  --text-muted: #9f9d98;
+  --border: #2f2f2f;
+  --border-strong: #434343;
+  --accent: #6cabe0;
+  --accent-hover: #8fc1ea;
+  --accent-fill: #2a74b8;
+  --accent-fill-hover: #3580c5;
+  --accent-soft: rgba(82, 156, 214, 0.18);
+  --danger: #ee8a84;
+  --danger-fill: #c4423b;
+  --danger-soft: #3b2525;
+  --blue: #8ac0de;
+  --blue-soft: #1f2d36;
+  --green: #8cc4a3;
+  --green-soft: #212e27;
+  --yellow: #dfb668;
+  --yellow-soft: #372f20;
+  --mark: #5c4a21;
+  --mark-active: #96701f;
+  --toast-bg: #3a3a3a;
+  --code-bg: #202020;
+  --code-comment: #9a9893;
+  --code-keyword: #c79fe0;
+  --code-string: #8cc4a3;
+  --code-number: #e3a06f;
+  --code-title: #8ac0de;
+  --code-type: #dfb668;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 8px 28px rgba(0, 0, 0, 0.5);
+}
+
+/* What floats over a page has its own background, which only differs in the dark theme */
+.modal-card,
+.palette-card,
+.alert-toast,
+.dropdown-menu,
+.custom-dd-menu,
+.color-popover,
+.table-picker-popover,
+.stats-popover,
+.folder-action-menu,
+.note-context-menu,
+.editor-trigger-menu,
+.editor-bubble-menu,
+.table-floating-bar,
+.tfb-color-pop {
+  --bg-surface: var(--bg-elevated);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  color: var(--text-primary);
+  background: var(--bg-app);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Clear accessible scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--accent-fill);
+}
+
+::selection {
+  background: rgba(35, 131, 226, 0.28);
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Only for screen readers */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ==================== FLUID ANIMATIONS ==================== */
+@keyframes viewFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes paperFade {
+  from {
+    opacity: 0.35;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes overlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalScaleIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.workspace-view.is-active {
+  animation: viewFadeSlide 240ms var(--ease-fluid);
+}
+
+.paper-enter {
+  animation: paperFade 220ms var(--ease-fluid);
+}
+
+.cal-view-enter {
+  animation: viewFadeSlide 200ms var(--ease-fluid);
+}

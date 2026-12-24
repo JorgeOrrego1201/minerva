@@ -130,6 +130,11 @@ export function remindBeforeLabelEs(minutes: number): string {
   return `${Math.round(minutes / 60)} h antes`;
 }
 
+/** For searching without telling accents or case apart. */
+export function foldText(text: string): string {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
 export function escapeHtml(str: string): string {
   return str
     .replace(/&/g, "&amp;")

@@ -1,0 +1,158 @@
+/* ==================== UI POLISH: RESIZERS, CONTRAST & ULTRAWIDE LAYOUT ==================== */
+
+/* Draggable Pane Resizer */
+.pane-resizer {
+  width: 6px;
+  margin-left: -3px;
+  margin-right: -3px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  z-index: 25;
+  background: transparent;
+}
+
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer.is-dragging::after {
+  background: var(--accent-fill);
+}
+
+/* ---------- Large Desktop & Ultrawide Breakpoints (21:9 / 32:9) ---------- */
+
+@media (min-width: 1680px) {
+  :root {
+    --sidebar-width: 288px;
+  }
+
+  .outline-panel {
+    width: 256px;
+  }
+
+  .comments-panel {
+    width: 316px;
+  }
+
+  .editor-scroll-wrap {
+    padding: 32px 48px;
+  }
+
+  .editor-paper:not(.is-paginated) {
+    max-width: 920px;
+    padding: 8px 64px 48px;
+  }
+
+  .is-continuous .editor-scroll-wrap .page-head {
+    padding-inline: 64px;
+  }
+
+  .plain-gutter {
+    min-width: 58px;
+  }
+
+  .split-pane {
+    width: var(--split-pane-width, 48%);
+  }
+
+  .split-pane-body {
+    padding: 24px 30px 36px;
+  }
+
+  /* Multi-column Agenda layout on wide monitors */
+  .agenda-list {
+    max-width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 24px;
+    align-content: start;
+  }
+}
+
+@media (min-width: 2200px) {
+  :root {
+    --sidebar-width: 312px;
+  }
+
+  .outline-panel {
+    width: 288px;
+  }
+
+  .comments-panel {
+    width: 356px;
+  }
+
+  .editor-scroll-wrap {
+    padding: 36px 64px;
+  }
+
+  .editor-paper:not(.is-paginated) {
+    max-width: 1000px;
+    padding: 8px 74px 54px;
+  }
+
+  .editor-paper.width-full {
+    max-width: min(2100px, 100%);
+  }
+
+  .editor-paper.width-full + .backlinks-section {
+    max-width: min(2100px, 100%);
+  }
+
+  .is-continuous .editor-scroll-wrap .page-head {
+    max-width: min(2100px, 100%);
+    padding-inline: 74px;
+  }
+
+  .note-tab {
+    max-width: 280px;
+  }
+
+  /* 3-column Agenda layout on 21:9 / 32:9 ultrawide monitors */
+  .agenda-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px 26px;
+  }
+}
+
+@media (min-width: 2800px) {
+  :root {
+    --sidebar-width: 336px;
+  }
+
+  .editor-paper:not(.is-paginated) {
+    max-width: 1080px;
+  }
+
+  .is-continuous .editor-scroll-wrap .page-head {
+    max-width: 100%;
+  }
+
+  .editor-paper.width-full {
+    max-width: 100%;
+  }
+
+  .editor-paper.width-full + .backlinks-section {
+    max-width: 100%;
+  }
+}
+
+@media print {
+  .editor-scroll-wrap.is-narrow .editor-paper.is-paginated {
+    width: 794px !important;
+  }
+
+  .pane-resizer {
+    display: none !important;
+  }
+}

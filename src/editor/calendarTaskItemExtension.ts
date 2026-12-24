@@ -46,6 +46,11 @@ export const CalendarTaskItem = TaskItem.extend<CalendarTaskItemOptions>({
       scheduleBtn.innerHTML = icons.calendarPlus(15);
 
       let currentNode = node;
+      const nameCheckbox = () => {
+        const text = currentNode.firstChild?.textContent.trim();
+        checkbox.setAttribute("aria-label", text || "Tarea sin texto");
+      };
+      nameCheckbox();
 
       checkbox.addEventListener("change", () => {
         if (!editor.isEditable) {
@@ -91,6 +96,7 @@ export const CalendarTaskItem = TaskItem.extend<CalendarTaskItemOptions>({
           const checked = Boolean(updatedNode.attrs.checked);
           listItem.dataset.checked = String(checked);
           checkbox.checked = checked;
+          nameCheckbox();
           return true;
         },
         stopEvent: (event) => {

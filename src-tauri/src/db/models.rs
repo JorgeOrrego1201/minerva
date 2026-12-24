@@ -29,6 +29,34 @@ pub struct Note {
     pub updated_at: String,
 }
 
+/// What the lists show of a note, without its content.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSummary {
+    pub id: String,
+    pub folder_id: Option<String>,
+    pub title: String,
+    /// Start of the text. Empty for encrypted notes, like `tags` and `has_tasks`.
+    pub excerpt: String,
+    pub tags: Vec<String>,
+    pub has_tasks: bool,
+    pub is_pinned: bool,
+    pub editor_mode: String,
+    pub plain_language: String,
+    pub is_locked: bool,
+    pub is_encrypted: bool,
+    pub deleted_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteLink {
+    pub id: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateNoteInput {

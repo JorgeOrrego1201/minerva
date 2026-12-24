@@ -3,6 +3,7 @@ import type { AttachmentInfo } from "../types";
 import { escapeHtml, formatBytes } from "../utils/date";
 import { confirmDialog, showStatusToast } from "../utils/dialogs";
 import { icons } from "../utils/icons";
+import { closeModal, createModal, openModal } from "../utils/modal";
 
 // ==================== ENCRYPTION MODALS ====================
 
@@ -11,16 +12,15 @@ const MIN_PASSWORD_CHARS = 10;
 
 export function promptEncryptPasswordDialog(noteTitle: string): Promise<string | null> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
           <div class="modal-title-inline">
             ${icons.shieldLock(16)}
             <h3>Cifrar nota con contraseña</h3>
           </div>
-          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
+          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="enc-set-form">
           <p class="dialog-message">
@@ -45,7 +45,7 @@ export function promptEncryptPasswordDialog(noteTitle: string): Promise<string |
             <label for="enc-pass-2">Confirmar contraseña</label>
             <input id="enc-pass-2" type="password" required minlength="${MIN_PASSWORD_CHARS}" autocomplete="new-password" />
           </div>
-          <div class="inline-form-error hidden" id="enc-error"></div>
+          <div class="inline-form-error hidden" id="enc-error" role="alert"></div>
           <div class="modal-footer">
             <span></span>
             <div class="modal-footer-right">
@@ -58,16 +58,9 @@ export function promptEncryptPasswordDialog(noteTitle: string): Promise<string |
     `;
 
     const cleanup = (val: string | null) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(val);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(null);
-    };
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => cleanup(null)));
 
     const p1 = overlay.querySelector<HTMLInputElement>("#enc-pass-1")!;
@@ -90,9 +83,7 @@ export function promptEncryptPasswordDialog(noteTitle: string): Promise<string |
       cleanup(p1.value);
     });
 
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    p1.focus();
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: "#enc-pass-1" });
   });
 }
 
@@ -102,16 +93,15 @@ export function promptPasswordConfirmDialog(
   confirmLabel = "Confirmar"
 ): Promise<string | null> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
           <div class="modal-title-inline">
             ${icons.shieldLock(16)}
             <h3>${escapeHtml(title)}</h3>
           </div>
-          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
+          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="enc-verify-form">
           <p class="dialog-message">${escapeHtml(subtitle)}</p>
@@ -131,16 +121,9 @@ export function promptPasswordConfirmDialog(
     `;
 
     const cleanup = (val: string | null) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(val);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(null);
-    };
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", () => cleanup(null)));
 
     const input = overlay.querySelector<HTMLInputElement>("#enc-v-pass")!;
@@ -150,9 +133,7 @@ export function promptPasswordConfirmDialog(
       cleanup(input.value);
     });
 
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    input.focus();
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: "#enc-v-pass" });
   });
 }
 

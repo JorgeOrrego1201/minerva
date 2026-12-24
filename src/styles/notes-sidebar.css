@@ -1,0 +1,399 @@
+/* ==================== NOTES SIDEBAR ==================== */
+.notes-layout {
+  display: flex;
+  height: 100%;
+  width: 100%;
+}
+
+body.is-resizing-col,
+body.is-resizing-col * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+body.is-resizing-col .app-sidebar,
+body.is-resizing-col .split-pane {
+  transition: none !important;
+}
+
+.notes-layout.sidebar-collapsed #notes-sidebar-resizer {
+  display: none;
+}
+
+.editor-area {
+  position: relative;
+}
+
+.empty-sidebar-toggle {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+}
+
+.sidebar-toggle-btn {
+  flex-shrink: 0;
+}
+
+/* Collapsed is the ordinary state of a button here, not something to highlight */
+.sidebar-toggle-btn.active,
+.empty-sidebar-toggle.active {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.sidebar-create {
+  display: flex;
+  gap: 6px;
+  padding: 4px 12px 8px;
+}
+
+.sidebar-create .btn-primary {
+  flex: 1;
+}
+
+.sidebar-create .icon-btn {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border-strong);
+}
+
+.sidebar-section {
+  padding-top: 10px;
+}
+
+.section-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  padding: 0 4px 0 8px;
+}
+
+.section-label {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* Header of a section that can be folded */
+.section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  margin-left: -4px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.section-toggle:hover {
+  background: var(--bg-hover);
+}
+
+.section-toggle svg {
+  transition: transform 0.14s ease;
+}
+
+.section-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.section-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.icon-btn-xs.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* ---------- Folders ---------- */
+.folder-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.folder-row .side-row {
+  padding-right: 32px;
+}
+
+.folder-depth-1 .side-row {
+  padding-left: 26px;
+}
+
+.folder-depth-2 .side-row {
+  padding-left: 44px;
+}
+
+.folder-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.side-row.drop-target {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.folder-more-btn {
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.folder-row:hover .folder-more-btn,
+.folder-more-btn:focus-visible {
+  opacity: 1;
+}
+
+.folder-more-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.folder-action-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 0;
+  min-width: 190px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  padding: 4px;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+}
+
+.folder-action-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  text-align: left;
+}
+
+.folder-action-menu button:hover {
+  background: var(--bg-hover);
+}
+
+/* ---------- Tags ---------- */
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px;
+}
+
+.tag-chip {
+  min-height: 24px;
+  border: none;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  border-radius: var(--radius-xs);
+  padding: 2px 7px;
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.tag-chip:hover {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.tag-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* ---------- List of notes ---------- */
+.notes-list-section .section-header-row {
+  position: sticky;
+  top: -4px;
+  z-index: 5;
+  min-height: 34px;
+  background: var(--bg-sidebar);
+}
+
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 4px 6px;
+}
+
+.search-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--text-muted);
+  pointer-events: none;
+  display: inline-flex;
+}
+
+.search-box input {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px 0 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.search-box input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.notes-filter-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 0 4px 6px;
+}
+
+.notes-filter-bar label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.notes-filter-bar select {
+  width: 100%;
+}
+
+.notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.list-empty,
+.list-empty-sm {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  padding: 10px 8px;
+}
+
+.note-card {
+  /* Rows out of view are not laid out: there can be thousands */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.note-card:hover {
+  background: var(--bg-hover);
+}
+
+.note-card.active {
+  background: var(--bg-selected);
+}
+
+.note-card.active .note-card-meta {
+  color: var(--text-secondary);
+}
+
+/* The row clips what is drawn outside it */
+.note-card:focus-visible {
+  outline-offset: -2px;
+}
+
+.note-card.dragging {
+  opacity: 0.48;
+}
+
+.note-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.note-card-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  font-size: var(--fs-md);
+  line-height: 20px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pin-inline,
+.lock-inline {
+  display: inline-flex;
+  margin-right: 5px;
+  vertical-align: -1px;
+  color: var(--text-muted);
+}
+
+.note-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  line-height: 17px;
+  color: var(--text-muted);
+}
+
+.note-date {
+  flex-shrink: 0;
+}
+
+.note-card-snippet {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trash-count {
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.sidebar-trash {
+  padding: 4px 8px;
+}
