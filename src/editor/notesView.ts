@@ -8,8 +8,6 @@ import Highlight from "@tiptap/extension-highlight";
 import FontFamily from "@tiptap/extension-font-family";
 import Link from "@tiptap/extension-link";
 import Table from "@tiptap/extension-table";
-import TableCell from "@tiptap/extension-table-cell";
-import TableHeader from "@tiptap/extension-table-header";
 import TableRow from "@tiptap/extension-table-row";
 import TaskList from "@tiptap/extension-task-list";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -25,20 +23,69 @@ import { CodeBlockWithLanguage } from "./codeBlockLanguageExtension";
 import { FindHighlight, computeFindMatches } from "./findHighlightExtension";
 import { EditorTriggerMenus } from "./slashCommandMenu";
 import { EditorBubbleMenu } from "./bubbleMenu";
+import { TableFloatingBar } from "./tableFloatingBar";
+import {
+  CalloutBlock,
+  CommentMark,
+  EnhancedTableCell,
+  EnhancedTableHeader,
+  PageBreakNode,
+  ParagraphIndent,
+  SmartChipNode,
+  TocBlock,
+  ToggleBlock,
+  TypographyShortcuts,
+} from "./richDocumentExtensions";
 import { openVersionHistoryModal } from "./historyModal";
 import { openTemplatesGalleryModal } from "./templatesModal";
+import {
+  openGlobalSearchModal,
+  openSymbolsPickerModal,
+} from "./stage2Modals";
+import {
+  NoteAttachmentsController,
+  promptEncryptPasswordDialog,
+  promptPasswordConfirmDialog,
+} from "./cryptoAndAttachmentsUi";
+import { CommentsPanelController } from "./commentsController";
+import { TabsSplitController } from "./tabsSplitController";
 import {
   applyFormatStyle,
   applyTextCaseToSelection,
   captureFormatStyle,
+  cleanRichWhitespace,
   computeDocumentStats,
+  dedupeRichBlocks,
+  duplicateRichBlockOrSelection,
   extractDocumentOutline,
   extractTagsFromText,
+  getChecklistProgress,
+  manageChecklistItems,
+  moveRichBlock,
+  sortRichBlocks,
   type CopiedFormatStyle,
   type TextCaseMode,
 } from "./editorHelpers";
+import { PlainCodeEditor, getPlainLanguageBadge } from "./plainEditor";
+import {
+  computeSingleReplacement,
+  DEFAULT_FIND_OPTIONS,
+  plainTextToRichParagraphsHtml,
+  plainTextToSafeHtml,
+  sanitizeExternalPastedHtml,
+  type FindOptions,
+} from "./textOperations";
 import { api } from "../api";
-import type { AppSettings, ExportFormat, Folder, Note, NoteTemplate, ReminderEvent } from "../types";
+import type {
+  AppSettings,
+  DefaultNewNoteMode,
+  ExportFormat,
+  Folder,
+  Note,
+  NoteEditorMode,
+  NoteTemplate,
+  ReminderEvent,
+} from "../types";
 import {
   escapeHtml,
   formatFullDateEs,
@@ -52,6 +99,7 @@ import {
   confirmDialog,
   folderDialog,
   linkDialog,
+  newNoteStyleDialog,
   saveTemplateDialog,
   showExportSuccessToast,
   showStatusToast,
@@ -65,6 +113,7 @@ const HEADING_STYLES = [
   { id: "h1", label: "Título 1", previewSize: "19px", previewWeight: "700" },
   { id: "h2", label: "Título 2", previewSize: "16px", previewWeight: "700" },
   { id: "h3", label: "Título 3", previewSize: "14px", previewWeight: "600" },
+  { id: "h4", label: "Título 4", previewSize: "13px", previewWeight: "600" },
 ];
 
 const FONT_FAMILIES = [
@@ -129,9 +178,12 @@ const TABLE_GRID_COLS = 8;
 export interface NotesViewCallbacks {
   onNotesChanged?: (notes: Note[]) => void;
   onScheduleTask?: (taskText: string, noteId: string, noteTitle: string) => void;
+  onGetEvents?: () => ReminderEvent[];
+  onOpenEvent?: (eventId: string) => void;
   onEditorPrefsChanged?: (patch: {
     editorZoom?: number;
     editorWidthMode?: "standard" | "full";
+    defaultNewNoteMode?: DefaultNewNoteMode;
   }) => void;
 }
 
@@ -148,8 +200,13 @@ export class NotesView {
   private activeNote: Note | null = null;
   private searchQuery = "";
   private editor: Editor | null = null;
+  private plainEditor: PlainCodeEditor | null = null;
   private triggerMenus: EditorTriggerMenus | null = null;
   private bubbleMenu: EditorBubbleMenu | null = null;
+  private tableBar: TableFloatingBar | null = null;
+  private commentsCtrl!: CommentsPanelController;
+  private tabsSplitCtrl!: TabsSplitController;
+  private attachmentsCtrl!: NoteAttachmentsController;
   private saveTimer: number | null = null;
   private searchTimer: number | null = null;
   private isHydrating = false;
@@ -158,11 +215,21 @@ export class NotesView {
   private sidebarCollapsed = false;
   private outlineOpen = false;
   private spellcheckEnabled = true;
+
+  // Organization: sorting & combined filters
+  private noteSortBy: "updated" | "created" | "title" | "mode" = "updated";
+  private noteQuickFilter: "all" | "rich" | "plain" | "tasks" | "encrypted" = "all";
+
+  // Encryption session state (in-memory only, auto-locks after 5 min inactivity)
+  private unlockedPasswords = new Map<string, string>();
+  private cryptoAutoLockTimer: number | null = null;
   private editorZoom = 100;
   private editorWidthMode: "standard" | "full" = "standard";
+  private defaultNewNoteMode: DefaultNewNoteMode = "ask";
 
-  // Find & replace active match index
+  // Find & replace state
   private findActiveIndex = 0;
+  private findOptions: FindOptions = { ...DEFAULT_FIND_OPTIONS };
 
   // Format Painter state
   private copiedFormat: CopiedFormatStyle | null = null;
@@ -186,17 +253,41 @@ export class NotesView {
   private editorPaneEl!: HTMLElement;
   private emptyStateEl!: HTMLElement;
   private trashBannerEl!: HTMLElement;
+  private lockBannerEl!: HTMLElement;
+  private encryptedBannerEl!: HTMLElement;
+  private encryptedGateEl!: HTMLElement;
+  private attachmentsStripEl!: HTMLElement;
+  private tabsBarEl!: HTMLElement;
   private titleInputEl!: HTMLInputElement;
   private folderSelectEl!: HTMLSelectElement;
   private pinBtnEl!: HTMLButtonElement;
+  private lockBtnEl!: HTMLButtonElement;
+  private commentsBtnEl!: HTMLButtonElement;
+  private commentsBadgeEl!: HTMLElement;
+  private splitBtnEl!: HTMLButtonElement;
+  private convertModeLabelEl!: HTMLElement;
+  private encryptActionLabelEl!: HTMLElement;
   private exportMenuBtnEl!: HTMLButtonElement;
   private outlinePanelEl!: HTMLElement;
   private outlineListEl!: HTMLElement;
+  private commentsPanelEl!: HTMLElement;
+  private commentsListEl!: HTMLElement;
+  private splitPaneEl!: HTMLElement;
+  private splitSelectEl!: HTMLSelectElement;
+  private splitBodyEl!: HTMLElement;
+  private backlinksSectionEl!: HTMLElement;
+  private backlinksListEl!: HTMLElement;
+  private checklistPillEl!: HTMLButtonElement;
+  private checklistMenuEl!: HTMLElement;
+  private sortSelectEl!: HTMLSelectElement;
+  private filterSelectEl!: HTMLSelectElement;
   private editorScrollWrapEl!: HTMLElement;
   private editorPaperEl!: HTMLElement;
+  private plainHostEl!: HTMLElement;
   private saveStatusEl!: HTMLElement;
   private saveRetryBtnEl!: HTMLButtonElement;
   private formatPainterPillEl!: HTMLElement;
+  private cursorPosEl!: HTMLElement;
   private wordCountBtnEl!: HTMLButtonElement;
   private statsPopoverEl!: HTMLElement;
   private zoomLabelEl!: HTMLElement;
@@ -209,6 +300,9 @@ export class NotesView {
   private findInputEl!: HTMLInputElement;
   private replaceInputEl!: HTMLInputElement;
   private findCountEl!: HTMLElement;
+  private findCaseBtnEl!: HTMLButtonElement;
+  private findWordBtnEl!: HTMLButtonElement;
+  private findRegexBtnEl!: HTMLButtonElement;
 
   // Custom typography dropdown refs
   private headingLabelEl!: HTMLElement;
@@ -228,6 +322,10 @@ export class NotesView {
     this.spellcheckEnabled = settings.spellcheckEnabled;
     this.editorZoom = Math.min(200, Math.max(75, settings.editorZoom || 100));
     this.editorWidthMode = settings.editorWidthMode === "full" ? "full" : "standard";
+    this.defaultNewNoteMode =
+      settings.defaultNewNoteMode === "rich" || settings.defaultNewNoteMode === "plain"
+        ? settings.defaultNewNoteMode
+        : "ask";
     this.syncSpellcheckDom();
     this.syncZoomAndWidthDom();
   }
@@ -239,8 +337,27 @@ export class NotesView {
     this.callbacks.onEditorPrefsChanged?.({ editorZoom: this.editorZoom });
   }
 
+  private isActiveNoteUnlocked(): boolean {
+    if (!this.activeNote) return false;
+    if (!this.activeNote.isEncrypted) return true;
+    return this.unlockedPasswords.has(this.activeNote.id);
+  }
+
+  private isActiveNoteEditable(): boolean {
+    return Boolean(
+      this.activeNote &&
+        !this.activeNote.deletedAt &&
+        !this.activeNote.isLocked &&
+        this.isActiveNoteUnlocked()
+    );
+  }
+
+  private isActiveNotePlain(): boolean {
+    return this.activeNote?.editorMode === "plain";
+  }
+
   public async forceSaveWithSnapshot(): Promise<void> {
-    if (!this.activeNote || this.activeNote.deletedAt) return;
+    if (!this.isActiveNoteEditable()) return;
     if (this.saveTimer) {
       window.clearTimeout(this.saveTimer);
       this.saveTimer = null;
@@ -274,29 +391,69 @@ export class NotesView {
   }
 
   public async flushPendingSave(): Promise<void> {
-    if (this.saveTimer && this.activeNote && !this.activeNote.deletedAt) {
+    if (this.saveTimer && this.isActiveNoteEditable()) {
       window.clearTimeout(this.saveTimer);
       this.saveTimer = null;
       await this.saveActiveNoteNow();
     }
   }
 
-  public async createNewNote(template?: NoteTemplate): Promise<void> {
+  public async createNewNote(
+    template?: NoteTemplate,
+    forcedMode?: NoteEditorMode
+  ): Promise<void> {
+    const isBlank = !template || template.id === "tpl-blank";
+    let mode: NoteEditorMode = forcedMode ?? "rich";
+    let plainLanguage = "plaintext";
+
+    if (isBlank && !forcedMode) {
+      if (this.defaultNewNoteMode === "ask") {
+        const choice = await newNoteStyleDialog();
+        if (!choice) return;
+        mode = choice.mode;
+        plainLanguage = choice.plainLanguage;
+        if (choice.remember) {
+          this.defaultNewNoteMode = choice.mode;
+          this.callbacks.onEditorPrefsChanged?.({ defaultNewNoteMode: choice.mode });
+          showStatusToast(
+            `Preferencia guardada: crear notas en ${mode === "plain" ? "Estilo Básico" : "Estilo Completo"}`,
+            "info"
+          );
+        }
+      } else {
+        mode = this.defaultNewNoteMode;
+      }
+    }
+
     if (this.viewingTrash) {
       this.viewingTrash = false;
       this.renderFolders();
     }
     this.selectedTag = null;
-    const isBlank = !template || template.id === "tpl-blank";
-    const title = isBlank ? "Nueva nota" : template.name;
-    const html = isBlank ? "<p></p>" : template.contentHtml;
-    const plain = isBlank ? "" : html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+    const title = isBlank
+      ? mode === "plain"
+        ? "Nueva nota de texto"
+        : "Nueva nota"
+      : template!.name;
+    const html =
+      mode === "plain"
+        ? plainTextToSafeHtml("", plainLanguage)
+        : isBlank
+          ? "<p></p>"
+          : template!.contentHtml;
+    const plain =
+      mode === "plain" || isBlank
+        ? ""
+        : html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
     const note = await api.createNote({
       folderId: this.selectedFolderId,
       title,
       contentHtml: html,
       contentPlain: plain,
+      editorMode: mode,
+      plainLanguage,
     });
     await this.refreshNotes();
     await this.selectNote(note.id);
@@ -411,6 +568,10 @@ export class NotesView {
   }
 
   public toggleOutline(force?: boolean): void {
+    if (this.isActiveNotePlain() && force !== false) {
+      showStatusToast("El esquema está disponible en notas de Estilo Completo", "info");
+      return;
+    }
     this.outlineOpen = force !== undefined ? force : !this.outlineOpen;
     this.outlinePanelEl.classList.toggle("hidden", !this.outlineOpen);
     const menuCheck = this.root.querySelector<HTMLElement>("#more-outline-check");
@@ -473,6 +634,7 @@ export class NotesView {
     this.sidebarCollapsed =
       forceState !== undefined ? forceState : !this.sidebarCollapsed;
     this.applySidebarState();
+    this.initPaneResizers();
     try {
       localStorage.setItem("minerva.notesSidebarCollapsed", String(this.sidebarCollapsed));
     } catch {
@@ -482,6 +644,111 @@ export class NotesView {
 
   public isSidebarCollapsed(): boolean {
     return this.sidebarCollapsed;
+  }
+
+  private initPaneResizers(): void {
+    // 1. Notes Sidebar Resizer
+    const sidebarEl = this.root.querySelector<HTMLElement>(".notes-sidebar");
+    const sbResizer = this.root.querySelector<HTMLElement>("#notes-sidebar-resizer");
+    if (sidebarEl && sbResizer) {
+      try {
+        const saved = parseInt(localStorage.getItem("minerva.notesSidebarWidth") || "", 10);
+        if (!Number.isNaN(saved) && saved >= 240 && saved <= 520) {
+          sidebarEl.style.setProperty("--notes-sidebar-width", `${saved}px`);
+        }
+      } catch {
+        // ignore
+      }
+
+      sbResizer.addEventListener("dblclick", () => {
+        sidebarEl.style.removeProperty("--notes-sidebar-width");
+        try {
+          localStorage.removeItem("minerva.notesSidebarWidth");
+        } catch {
+          // ignore
+        }
+      });
+
+      sbResizer.addEventListener("pointerdown", (e) => {
+        if (this.sidebarCollapsed) return;
+        e.preventDefault();
+        sbResizer.classList.add("is-dragging");
+        document.body.classList.add("is-resizing-col");
+        const startX = e.clientX;
+        const startW = sidebarEl.getBoundingClientRect().width;
+
+        const onMove = (ev: PointerEvent) => {
+          const next = Math.round(Math.max(240, Math.min(520, startW + (ev.clientX - startX))));
+          sidebarEl.style.setProperty("--notes-sidebar-width", `${next}px`);
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          sbResizer.classList.remove("is-dragging");
+          document.body.classList.remove("is-resizing-col");
+          const finalW = Math.round(sidebarEl.getBoundingClientRect().width);
+          try {
+            localStorage.setItem("minerva.notesSidebarWidth", String(finalW));
+          } catch {
+            // ignore
+          }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+    }
+
+    // 2. Split View Resizer (ideal for ultrawide 50/50 or custom split)
+    const splitResizer = this.root.querySelector<HTMLElement>("#split-pane-resizer");
+    if (splitResizer && this.splitPaneEl) {
+      try {
+        const savedSplit = parseInt(localStorage.getItem("minerva.splitPaneWidth") || "", 10);
+        if (!Number.isNaN(savedSplit) && savedSplit >= 300 && savedSplit <= 1600) {
+          this.splitPaneEl.style.setProperty("--split-pane-width", `${savedSplit}px`);
+        }
+      } catch {
+        // ignore
+      }
+
+      splitResizer.addEventListener("dblclick", () => {
+        this.splitPaneEl.style.removeProperty("--split-pane-width");
+        try {
+          localStorage.removeItem("minerva.splitPaneWidth");
+        } catch {
+          // ignore
+        }
+      });
+
+      splitResizer.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        splitResizer.classList.add("is-dragging");
+        document.body.classList.add("is-resizing-col");
+        const startX = e.clientX;
+        const startW = this.splitPaneEl.getBoundingClientRect().width;
+        const bodyRowW =
+          this.splitPaneEl.parentElement?.getBoundingClientRect().width ?? window.innerWidth;
+        const maxW = Math.max(420, Math.round(bodyRowW * 0.65));
+
+        const onMove = (ev: PointerEvent) => {
+          const next = Math.round(Math.max(300, Math.min(maxW, startW - (ev.clientX - startX))));
+          this.splitPaneEl.style.setProperty("--split-pane-width", `${next}px`);
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          splitResizer.classList.remove("is-dragging");
+          document.body.classList.remove("is-resizing-col");
+          const finalW = Math.round(this.splitPaneEl.getBoundingClientRect().width);
+          try {
+            localStorage.setItem("minerva.splitPaneWidth", String(finalW));
+          } catch {
+            // ignore
+          }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+    }
   }
 
   private applySidebarState(): void {
@@ -513,12 +780,17 @@ export class NotesView {
     if (this.titleInputEl) {
       this.titleInputEl.spellcheck = this.spellcheckEnabled;
     }
+    this.plainEditor?.setSpellcheck(this.spellcheckEnabled);
   }
 
   private syncZoomAndWidthDom(): void {
     if (!this.editorPaperEl) return;
     this.editorPaperEl.classList.toggle("width-full", this.editorWidthMode === "full");
     this.editorPaperEl.style.setProperty("--editor-zoom", String(this.editorZoom / 100));
+    if (this.plainHostEl) {
+      this.plainHostEl.classList.toggle("width-full", this.editorWidthMode === "full");
+      this.plainHostEl.style.setProperty("--editor-zoom", String(this.editorZoom / 100));
+    }
     if (this.zoomLabelEl) {
       this.zoomLabelEl.textContent = `${this.editorZoom}%`;
     }
@@ -557,9 +829,12 @@ export class NotesView {
                 ${icons.upload(13)} <span>Importar</span>
               </button>
             </div>
-            <div class="search-box">
-              <span class="search-icon">${icons.search(14)}</span>
-              <input id="notes-search-input" type="search" placeholder="Buscar notas o #etiquetas..." autocomplete="off" />
+            <div class="search-row">
+              <div class="search-box">
+                <span class="search-icon">${icons.search(15)}</span>
+                <input id="notes-search-input" type="search" placeholder="Buscar notas o #etiquetas..." autocomplete="off" />
+              </div>
+              <button type="button" class="icon-btn search-global-btn" id="btn-global-search" title="Búsqueda global con extractos (Ctrl+Shift+F)" aria-label="Búsqueda global">${icons.sparkles(16)}</button>
             </div>
           </div>
 
@@ -567,8 +842,8 @@ export class NotesView {
             <div class="section-header-row">
               <span class="section-label">Carpetas</span>
               <div class="section-row-actions">
-                <button class="icon-btn-xs" id="btn-batch-export" title="Exportar varias notas en lote (.zip)">${icons.zipBox(13)}</button>
-                <button class="icon-btn-xs" id="btn-add-folder" title="Crear carpeta">${icons.plus(14)}</button>
+                <button class="icon-btn-xs" id="btn-batch-export" title="Exportar varias notas en lote (.zip)">${icons.zipBox(15)}</button>
+                <button class="icon-btn-xs" id="btn-add-folder" title="Crear carpeta">${icons.plus(16)}</button>
               </div>
             </div>
             <div class="folder-chips" id="folder-list"></div>
@@ -587,16 +862,33 @@ export class NotesView {
               <span class="section-label" id="notes-list-heading">Notas</span>
               <button class="btn-link danger-link hidden" id="btn-empty-trash">Vaciar papelera</button>
             </div>
+            <div class="notes-filter-bar" id="notes-filter-bar">
+              <select id="notes-sort-select" class="select-compact-xs" title="Ordenar lista de notas">
+                <option value="updated">Recientes</option>
+                <option value="created">Creación</option>
+                <option value="title">Título A–Z</option>
+                <option value="mode">Por estilo</option>
+              </select>
+              <select id="notes-filter-select" class="select-compact-xs" title="Filtrar notas">
+                <option value="all">Todas</option>
+                <option value="rich">Completo</option>
+                <option value="plain">Básico</option>
+                <option value="tasks">Con tareas</option>
+                <option value="encrypted">Cifradas</option>
+              </select>
+            </div>
             <div class="notes-list" id="notes-list"></div>
           </div>
 
           <div class="notes-sidebar-footer">
             <button class="trash-toggle-btn" id="btn-toggle-trash">
-              <span class="trash-toggle-label">${icons.trash(14)} <span>Papelera</span></span>
+              <span class="trash-toggle-label">${icons.trash(15)} <span>Papelera</span></span>
               <span class="trash-count" id="trash-count-badge">0</span>
             </button>
           </div>
         </aside>
+
+        <div class="pane-resizer" id="notes-sidebar-resizer" role="separator" aria-orientation="vertical" title="Arrastra para ajustar el ancho del panel de notas (doble clic para restablecer)"></div>
 
         <section class="editor-area">
           <div class="editor-empty-state" id="editor-empty-state">
@@ -612,6 +904,8 @@ export class NotesView {
           </div>
 
           <div class="editor-pane hidden" id="editor-pane">
+            <div class="notes-tabs-bar hidden" id="notes-tabs-bar" role="tablist" aria-label="Notas abiertas"></div>
+
             <div class="trash-banner hidden" id="trash-banner">
               <span>Esta nota está en la papelera (solo lectura).</span>
               <div class="trash-banner-actions">
@@ -620,13 +914,32 @@ export class NotesView {
               </div>
             </div>
 
+            <div class="lock-banner hidden" id="lock-banner">
+              <span>${icons.lock(14)} Esta nota está bloqueada en modo solo lectura para evitar ediciones accidentales.</span>
+              <button class="btn btn-sm btn-ghost" id="btn-unlock-note">Desbloquear edición</button>
+            </div>
+
+            <div class="encrypted-banner hidden" id="encrypted-banner">
+              <span>${icons.shieldLock(14)} Nota cifrada desbloqueada en esta sesión (se bloqueará automáticamente tras 5 min de inactividad).</span>
+              <div class="trash-banner-actions">
+                <button class="btn btn-sm btn-ghost" id="btn-relock-encrypted">Bloquear ahora</button>
+                <button class="btn btn-sm btn-danger-ghost" id="btn-remove-encryption">Quitar cifrado</button>
+              </div>
+            </div>
+
             <div class="editor-topbar">
               <button class="icon-btn sidebar-toggle-btn" data-toggle-notes-sidebar title="Ocultar panel de notas (Ctrl+\\)">${icons.panelLeft(16)}</button>
               <input id="note-title-input" class="note-title-input" type="text" placeholder="Sin título..." lang="es" />
               <div class="editor-topbar-actions">
                 <select id="note-folder-select" class="select-compact" title="Carpeta"></select>
-                <button class="icon-btn" id="btn-pin-note" title="Fijar nota">${icons.pin(15)}</button>
-                <button class="icon-btn" id="btn-toggle-find" title="Buscar y reemplazar (Ctrl+F)">${icons.search(15)}</button>
+                <button class="icon-btn" id="btn-pin-note" title="Fijar nota">${icons.pin(16)}</button>
+                <button class="icon-btn" id="btn-lock-note" title="Bloquear en modo solo lectura">${icons.unlock(16)}</button>
+                <button class="icon-btn btn-icon-badge" id="btn-toggle-comments" title="Comentarios marginales de la nota">
+                  ${icons.messageSquare(16)}
+                  <span class="mini-count-badge hidden" id="comments-count-badge">0</span>
+                </button>
+                <button class="icon-btn" id="btn-toggle-split" title="Vista dividida lado a lado (Split View)">${icons.columns(16)}</button>
+                <button class="icon-btn" id="btn-toggle-find" title="Buscar y reemplazar (Ctrl+F)">${icons.search(16)}</button>
 
                 <!-- Compact 2-mode Export Popover -->
                 <div class="dropdown-wrap">
@@ -669,6 +982,15 @@ export class NotesView {
                     <button type="button" class="dd-icon-row" data-note-more="save-template">
                       <span class="dd-row-left">${icons.templates(14)} <span>Guardar como plantilla</span></span>
                     </button>
+                    <button type="button" class="dd-icon-row" data-note-more="attach-file">
+                      <span class="dd-row-left">${icons.paperclip(14)} <span>Adjuntar archivo (PDF, ZIP, etc.)</span></span>
+                    </button>
+                    <button type="button" class="dd-icon-row" data-note-more="encrypt-toggle">
+                      <span class="dd-row-left">${icons.shieldLock(14)} <span id="more-encrypt-label">Cifrar con contraseña</span></span>
+                    </button>
+                    <button type="button" class="dd-icon-row" data-note-more="convert-mode">
+                      <span class="dd-row-left">${icons.switchMode(14)} <span id="more-convert-mode-label">Convertir a Estilo Básico</span></span>
+                    </button>
                     <button type="button" class="dd-icon-row" data-note-more="duplicate">
                       <span class="dd-row-left">${icons.copy(14)} <span>Duplicar nota</span></span>
                     </button>
@@ -686,7 +1008,7 @@ export class NotesView {
               <div class="tb-group">
                 <button class="tb-btn" data-cmd="undo" title="Deshacer (Ctrl+Z)">${icons.undo(15)}</button>
                 <button class="tb-btn" data-cmd="redo" title="Rehacer (Ctrl+Y)">${icons.redo(15)}</button>
-                <button class="tb-btn" id="btn-format-painter" title="Copiar formato (Ctrl+Shift+C / Ctrl+Shift+V)">${icons.formatPainter(14)}</button>
+                <button class="tb-btn" id="btn-format-painter" title="Copiar formato (Ctrl+Alt+C / Ctrl+Alt+V)">${icons.formatPainter(14)}</button>
               </div>
               <span class="tb-sep"></span>
 
@@ -909,6 +1231,21 @@ export class NotesView {
                     <button type="button" class="custom-dd-item" data-more-cmd="hr">
                       <span class="dd-row-left">${icons.hr(14)} <span>Línea divisoria</span></span>
                     </button>
+                    <button type="button" class="custom-dd-item" data-more-cmd="callout">
+                      <span class="dd-row-left">${icons.info(14)} <span>Bloque de aviso (Callout)</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-more-cmd="toggle">
+                      <span class="dd-row-left">${icons.chevronRightSm(14)} <span>Sección desplegable (Toggle)</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-more-cmd="toc">
+                      <span class="dd-row-left">${icons.outline(14)} <span>Tabla de contenidos (TOC)</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-more-cmd="pageBreak">
+                      <span class="dd-row-left">${icons.pageBreak(14)} <span>Salto de página</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-more-cmd="symbol">
+                      <span class="dd-row-left"><span style="font-weight:700;width:14px;text-align:center">Ω</span> <span>Insertar símbolo especial</span></span>
+                    </button>
                     <div class="dd-divider"></div>
                     <div class="dd-menu-title">Mayúsculas y minúsculas</div>
                     <button type="button" class="custom-dd-item" data-case-mode="sentence"><span>Tipo oración</span></button>
@@ -916,12 +1253,43 @@ export class NotesView {
                     <button type="button" class="custom-dd-item" data-case-mode="lower"><span>minúsculas</span></button>
                     <button type="button" class="custom-dd-item" data-case-mode="title"><span>Tipo Título</span></button>
                     <div class="dd-divider"></div>
+                    <div class="dd-menu-title">Líneas y bloques</div>
+                    <button type="button" class="custom-dd-item" data-rich-line-op="moveUp">
+                      <span class="dd-row-left">${icons.arrowUp(13)} <span>Mover bloque arriba (Alt+↑)</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-rich-line-op="moveDown">
+                      <span class="dd-row-left">${icons.arrowDown(13)} <span>Mover bloque abajo (Alt+↓)</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-rich-line-op="duplicate">
+                      <span class="dd-row-left">${icons.copy(13)} <span>Duplicar bloque (Ctrl+D)</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-rich-line-op="sortAsc">
+                      <span class="dd-row-left">${icons.sortAsc(13)} <span>Ordenar lista / selección (A → Z)</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-rich-line-op="sortDesc">
+                      <span class="dd-row-left">${icons.sortAsc(13)} <span>Ordenar lista / selección (Z → A)</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-rich-line-op="dedupe">
+                      <span class="dd-row-left">${icons.clearFormat(13)} <span>Eliminar bloques duplicados</span></span>
+                    </button>
+                    <button type="button" class="custom-dd-item" data-rich-line-op="cleanWs">
+                      <span class="dd-row-left">${icons.pilcrow(13)} <span>Limpiar saltos vacíos sobrantes</span></span>
+                    </button>
+                    <div class="dd-divider"></div>
+                    <button type="button" class="custom-dd-item" data-more-cmd="pastePlain">
+                      <span class="dd-row-left">${icons.clipboardPlain(14)} <span>Pegar sin formato (Ctrl+Shift+V)</span></span>
+                    </button>
                     <button type="button" class="custom-dd-item dd-muted-item" data-more-cmd="clearFormat">
                       <span class="dd-row-left">${icons.clearFormat(14)} <span>Limpiar formato</span></span>
                     </button>
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div class="attachments-strip hidden" id="attachments-strip">
+              <span class="attachments-strip-label">${icons.paperclip(12)} Adjuntos:</span>
+              <div class="attachments-list" id="attachments-list"></div>
             </div>
 
             <div class="link-context-bar hidden" id="link-context-bar">
@@ -936,22 +1304,27 @@ export class NotesView {
 
             <div class="find-bar hidden" id="find-bar">
               <input id="find-input" type="text" placeholder="Buscar en esta nota..." />
+              <div class="find-options-group" role="group" aria-label="Opciones de búsqueda">
+                <button type="button" class="find-opt-btn" id="btn-find-case" title="Distinguir mayúsculas y minúsculas (Aa)">Aa</button>
+                <button type="button" class="find-opt-btn" id="btn-find-word" title="Coincidir palabra completa">\b</button>
+                <button type="button" class="find-opt-btn" id="btn-find-regex" title="Usar expresión regular (Regex)">.*</button>
+              </div>
               <div class="find-nav-group">
-                <button type="button" class="icon-btn-xs" id="btn-find-prev" title="Coincidencia anterior (Shift+Enter)">${icons.chevronUp(14)}</button>
-                <button type="button" class="icon-btn-xs" id="btn-find-next" title="Siguiente coincidencia (Enter)">${icons.chevronDown(14)}</button>
+                <button type="button" class="icon-btn-xs" id="btn-find-prev" title="Coincidencia anterior (Shift+Enter)">${icons.chevronUp(15)}</button>
+                <button type="button" class="icon-btn-xs" id="btn-find-next" title="Siguiente coincidencia (Enter)">${icons.chevronDown(15)}</button>
               </div>
               <span class="find-count" id="find-count">0 coincidencias</span>
               <input id="replace-input" type="text" placeholder="Reemplazar por..." />
               <button type="button" class="btn btn-sm btn-ghost" id="btn-replace-one">Reemplazar</button>
               <button type="button" class="btn btn-sm btn-ghost" id="btn-replace-all">Todos</button>
-              <button type="button" class="icon-btn-xs" id="btn-close-find" title="Cerrar (Esc)">${icons.close(14)}</button>
+              <button type="button" class="icon-btn-xs" id="btn-close-find" title="Cerrar (Esc)">${icons.close(16)}</button>
             </div>
 
             <div class="editor-body-row">
               <aside class="outline-panel hidden" id="outline-panel">
                 <div class="outline-header">
                   <span>Esquema</span>
-                  <button type="button" class="icon-btn-xs" id="btn-close-outline" title="Cerrar esquema">${icons.close(13)}</button>
+                  <button type="button" class="icon-btn-xs" id="btn-close-outline" title="Cerrar esquema">${icons.close(15)}</button>
                 </div>
                 <div class="outline-list" id="outline-list"></div>
               </aside>
@@ -959,8 +1332,53 @@ export class NotesView {
               <div class="editor-scroll-wrap" id="editor-scroll-wrap">
                 <div class="editor-paper" id="editor-paper">
                   <div id="tiptap-editor-mount"></div>
+                  <div class="backlinks-section hidden" id="backlinks-section">
+                    <div class="backlinks-head">${icons.link(14)} <span id="backlinks-heading">Enlazado desde</span></div>
+                    <div class="backlinks-list" id="backlinks-list"></div>
+                  </div>
                 </div>
               </div>
+
+              <div class="plain-editor-host hidden" id="plain-editor-host"></div>
+
+              <div class="encrypted-gate hidden" id="encrypted-gate">
+                <div class="encrypted-gate-card">
+                  <div class="empty-icon-ring">${icons.shieldLock(28)}</div>
+                  <h3>Nota protegida con contraseña</h3>
+                  <p>Esta nota está cifrada localmente con <strong>Argon2id + AES-256-GCM</strong>. Introduce tu contraseña para verla o editarla.</p>
+                  <form class="encrypted-gate-form" id="encrypted-gate-form">
+                    <input id="encrypted-gate-input" type="password" required placeholder="Introduce la contraseña..." autocomplete="current-password" />
+                    <button type="submit" class="btn btn-primary">Desbloquear</button>
+                  </form>
+                  <div class="inline-form-error hidden" id="encrypted-gate-error"></div>
+                </div>
+              </div>
+
+              <div class="pane-resizer hidden" id="split-pane-resizer" role="separator" aria-orientation="vertical" title="Arrastra para redimensionar la vista dividida (doble clic para 50/50)"></div>
+
+              <aside class="split-pane hidden" id="split-pane" aria-label="Vista dividida">
+                <div class="split-pane-head">
+                  <select id="split-note-select" class="select-compact split-note-select" title="Elegir nota de referencia"></select>
+                  <button type="button" class="icon-btn-xs" id="btn-split-swap" title="Abrir esta nota en el editor principal">${icons.switchMode(15)}</button>
+                  <button type="button" class="icon-btn-xs" id="btn-split-close" title="Cerrar vista dividida">${icons.close(16)}</button>
+                </div>
+                <div class="split-pane-body" id="split-pane-body"></div>
+              </aside>
+
+              <aside class="comments-panel hidden" id="comments-panel" aria-label="Comentarios marginales">
+                <div class="comments-header">
+                  <span>Comentarios</span>
+                  <div class="comments-header-actions">
+                    <button type="button" class="btn-link" id="btn-add-comment-panel">+ Nuevo</button>
+                    <button type="button" class="icon-btn-xs" id="btn-close-comments" title="Cerrar comentarios">${icons.close(15)}</button>
+                  </div>
+                </div>
+                <div class="comments-filter-bar">
+                  <button type="button" class="cmt-filter-btn active" data-cmt-filter="open">Pendientes</button>
+                  <button type="button" class="cmt-filter-btn" data-cmt-filter="all">Todos</button>
+                </div>
+                <div class="comments-list" id="comments-list"></div>
+              </aside>
             </div>
 
             <div class="editor-statusbar">
@@ -968,11 +1386,20 @@ export class NotesView {
                 <span id="save-status" class="save-status">Guardado</span>
                 <button type="button" id="btn-save-retry" class="save-retry-btn hidden">Reintentar</button>
                 <span id="format-painter-pill" class="format-painter-pill hidden">
-                  ${icons.formatPainter(12)} <span>Brocha activa · selecciona texto</span>
-                  <button type="button" id="btn-cancel-fp" class="fp-cancel-btn" title="Cancelar (Esc)">${icons.close(11)}</button>
+                  ${icons.formatPainter(14)} <span>Brocha activa · selecciona texto</span>
+                  <button type="button" id="btn-cancel-fp" class="fp-cancel-btn" title="Cancelar (Esc)">${icons.close(13)}</button>
                 </span>
+                <div class="stats-popover-wrap">
+                  <button type="button" id="btn-checklist-progress" class="status-pill-btn checklist-pill hidden" title="Progreso y acciones de checklist">0/0 tareas</button>
+                  <div class="stats-popover checklist-popover hidden" id="checklist-popover">
+                    <div class="dd-menu-title">Lista de tareas</div>
+                    <button type="button" class="custom-dd-item" data-chk-act="moveBottom"><span>Mover completadas al final</span></button>
+                    <button type="button" class="custom-dd-item dd-muted-item" data-chk-act="removeCompleted"><span>Eliminar tareas completadas</span></button>
+                  </div>
+                </div>
               </div>
               <div class="statusbar-right">
+                <span id="plain-cursor-pos" class="status-pill-static hidden">Ln 1, Col 1</span>
                 <button type="button" class="status-pill-btn" id="btn-page-width" title="Alternar ancho estándar / completo">
                   ${icons.pageWidth(13)} <span>Estándar</span>
                 </button>
@@ -1009,17 +1436,41 @@ export class NotesView {
     this.editorPaneEl = this.root.querySelector("#editor-pane")!;
     this.emptyStateEl = this.root.querySelector("#editor-empty-state")!;
     this.trashBannerEl = this.root.querySelector("#trash-banner")!;
+    this.lockBannerEl = this.root.querySelector("#lock-banner")!;
+    this.encryptedBannerEl = this.root.querySelector("#encrypted-banner")!;
+    this.encryptedGateEl = this.root.querySelector("#encrypted-gate")!;
+    this.attachmentsStripEl = this.root.querySelector("#attachments-strip")!;
+    this.tabsBarEl = this.root.querySelector("#notes-tabs-bar")!;
     this.titleInputEl = this.root.querySelector("#note-title-input")!;
     this.folderSelectEl = this.root.querySelector("#note-folder-select")!;
     this.pinBtnEl = this.root.querySelector("#btn-pin-note")!;
+    this.lockBtnEl = this.root.querySelector("#btn-lock-note")!;
+    this.commentsBtnEl = this.root.querySelector("#btn-toggle-comments")!;
+    this.commentsBadgeEl = this.root.querySelector("#comments-count-badge")!;
+    this.splitBtnEl = this.root.querySelector("#btn-toggle-split")!;
+    this.convertModeLabelEl = this.root.querySelector("#more-convert-mode-label")!;
+    this.encryptActionLabelEl = this.root.querySelector("#more-encrypt-label")!;
     this.exportMenuBtnEl = this.root.querySelector("#btn-export-menu")!;
     this.outlinePanelEl = this.root.querySelector("#outline-panel")!;
     this.outlineListEl = this.root.querySelector("#outline-list")!;
+    this.commentsPanelEl = this.root.querySelector("#comments-panel")!;
+    this.commentsListEl = this.root.querySelector("#comments-list")!;
+    this.splitPaneEl = this.root.querySelector("#split-pane")!;
+    this.splitSelectEl = this.root.querySelector("#split-note-select")!;
+    this.splitBodyEl = this.root.querySelector("#split-pane-body")!;
+    this.backlinksSectionEl = this.root.querySelector("#backlinks-section")!;
+    this.backlinksListEl = this.root.querySelector("#backlinks-list")!;
+    this.checklistPillEl = this.root.querySelector("#btn-checklist-progress")!;
+    this.checklistMenuEl = this.root.querySelector("#checklist-popover")!;
+    this.sortSelectEl = this.root.querySelector("#notes-sort-select")!;
+    this.filterSelectEl = this.root.querySelector("#notes-filter-select")!;
     this.editorScrollWrapEl = this.root.querySelector("#editor-scroll-wrap")!;
     this.editorPaperEl = this.root.querySelector("#editor-paper")!;
+    this.plainHostEl = this.root.querySelector("#plain-editor-host")!;
     this.saveStatusEl = this.root.querySelector("#save-status")!;
     this.saveRetryBtnEl = this.root.querySelector("#btn-save-retry")!;
     this.formatPainterPillEl = this.root.querySelector("#format-painter-pill")!;
+    this.cursorPosEl = this.root.querySelector("#plain-cursor-pos")!;
     this.wordCountBtnEl = this.root.querySelector("#word-count")!;
     this.statsPopoverEl = this.root.querySelector("#stats-popover")!;
     this.zoomLabelEl = this.root.querySelector("#btn-zoom-reset")!;
@@ -1032,6 +1483,9 @@ export class NotesView {
     this.findInputEl = this.root.querySelector("#find-input")!;
     this.replaceInputEl = this.root.querySelector("#replace-input")!;
     this.findCountEl = this.root.querySelector("#find-count")!;
+    this.findCaseBtnEl = this.root.querySelector("#btn-find-case")!;
+    this.findWordBtnEl = this.root.querySelector("#btn-find-word")!;
+    this.findRegexBtnEl = this.root.querySelector("#btn-find-regex")!;
 
     this.headingLabelEl = this.root.querySelector("#dd-heading-label")!;
     this.fontLabelEl = this.root.querySelector("#dd-font-label")!;
@@ -1045,7 +1499,7 @@ export class NotesView {
       element: mount,
       extensions: [
         StarterKit.configure({
-          heading: { levels: [1, 2, 3] },
+          heading: { levels: [1, 2, 3, 4, 5, 6] },
           codeBlock: false,
         }),
         CodeBlockWithLanguage.configure({
@@ -1063,6 +1517,14 @@ export class NotesView {
         FontSize,
         LineHeight,
         ParagraphSpacing,
+        ParagraphIndent,
+        CalloutBlock,
+        ToggleBlock,
+        PageBreakNode,
+        TocBlock,
+        CommentMark,
+        SmartChipNode,
+        TypographyShortcuts,
         TextAlign.configure({
           types: ["heading", "paragraph"],
         }),
@@ -1088,8 +1550,8 @@ export class NotesView {
           resizable: true,
         }),
         TableRow,
-        TableHeader,
-        TableCell,
+        EnhancedTableHeader,
+        EnhancedTableCell,
         TaskList,
         CalendarTaskItem.configure({
           nested: true,
@@ -1104,7 +1566,7 @@ export class NotesView {
         }),
         Placeholder.configure({
           placeholder:
-            "Comienza a escribir... Escribe / para insertar bloques, [[ para enlazar notas o #etiquetas.",
+            "Comienza a escribir... Usa / para bloques, @ para fechas/eventos, [[ para enlazar notas o #etiquetas.",
         }),
       ],
       editorProps: {
@@ -1114,7 +1576,18 @@ export class NotesView {
           lang: "es",
         },
         handleClick: (_view, _pos, event) => {
-          const anchor = (event.target as HTMLElement)?.closest<HTMLAnchorElement>("a[href]");
+          const target = event.target as HTMLElement | null;
+          const chip = target?.closest<HTMLElement>("[data-chip-type]");
+          if (chip && chip.dataset.chipType === "event" && chip.dataset.chipRef) {
+            event.preventDefault();
+            this.callbacks.onOpenEvent?.(chip.dataset.chipRef);
+            return true;
+          }
+          const commentSpan = target?.closest<HTMLElement>("[data-comment-id]");
+          if (commentSpan && commentSpan.dataset.commentId) {
+            this.commentsCtrl?.setOpen(true, commentSpan.dataset.commentId);
+          }
+          const anchor = target?.closest<HTMLAnchorElement>("a[href]");
           if (anchor) {
             const href = anchor.getAttribute("href") || "";
             if (href.startsWith("minerva-note://")) {
@@ -1136,23 +1609,33 @@ export class NotesView {
           return false;
         },
         handlePaste: (_view, event) => {
-          if (this.activeNote?.deletedAt) return false;
+          if (!this.isActiveNoteEditable()) return false;
           const items = event.clipboardData?.items;
-          if (!items) return false;
-          for (const item of Array.from(items)) {
-            if (item.type.startsWith("image/")) {
-              const file = item.getAsFile();
-              if (file) {
-                event.preventDefault();
-                void this.insertImageFile(file);
-                return true;
+          if (items) {
+            for (const item of Array.from(items)) {
+              if (item.type.startsWith("image/")) {
+                const file = item.getAsFile();
+                if (file) {
+                  event.preventDefault();
+                  void this.insertImageFile(file);
+                  return true;
+                }
               }
+            }
+          }
+          const html = event.clipboardData?.getData("text/html");
+          if (html && this.editor) {
+            const cleaned = sanitizeExternalPastedHtml(html);
+            if (cleaned !== html) {
+              event.preventDefault();
+              this.editor.chain().focus().insertContent(cleaned).run();
+              return true;
             }
           }
           return false;
         },
         handleDrop: (_view, event) => {
-          if (this.activeNote?.deletedAt) return false;
+          if (!this.isActiveNoteEditable()) return false;
           const files = event.dataTransfer?.files;
           if (!files || files.length === 0) return false;
           const imageFile = Array.from(files).find((f) => f.type.startsWith("image/"));
@@ -1171,12 +1654,22 @@ export class NotesView {
             this.disarmFormatPainter();
             return true;
           }
-          if ((event.ctrlKey || event.metaKey) && event.shiftKey && this.editor) {
+          if (!this.isActiveNoteEditable() || !this.editor) return false;
+
+          // Ctrl+Shift+V: Paste without formatting (plain text)
+          if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "v") {
+            event.preventDefault();
+            void this.pastePlainTextIntoRichEditor();
+            return true;
+          }
+
+          // Ctrl+Alt+C / Ctrl+Alt+V: Format Painter (Brocha)
+          if ((event.ctrlKey || event.metaKey) && event.altKey && !event.shiftKey) {
             const k = event.key.toLowerCase();
             if (k === "c") {
               event.preventDefault();
               this.copiedFormat = captureFormatStyle(this.editor);
-              showStatusToast("Formato copiado (Ctrl+Shift+V para aplicar)", "info");
+              showStatusToast("Formato copiado (Ctrl+Alt+V para aplicar)", "info");
               return true;
             }
             if (k === "v" && this.copiedFormat) {
@@ -1186,7 +1679,22 @@ export class NotesView {
               return true;
             }
           }
-          if (event.key === "Tab" && this.editor) {
+
+          // Alt+ArrowUp / Alt+ArrowDown: move block or list item
+          if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+            event.preventDefault();
+            moveRichBlock(this.editor, event.key === "ArrowUp" ? -1 : 1);
+            return true;
+          }
+
+          // Ctrl+D: duplicate selection or block
+          if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "d") {
+            event.preventDefault();
+            duplicateRichBlockOrSelection(this.editor);
+            return true;
+          }
+
+          if (event.key === "Tab") {
             if (this.editor.isActive("listItem") || this.editor.isActive("taskItem")) {
               event.preventDefault();
               const itemType = this.editor.isActive("taskItem") ? "taskItem" : "listItem";
@@ -1202,19 +1710,23 @@ export class NotesView {
         },
       },
       onUpdate: () => {
-        if (this.isHydrating || this.activeNote?.deletedAt) return;
+        if (this.isHydrating || !this.isActiveNoteEditable() || this.isActiveNotePlain()) return;
         this.updateWordCount();
+        this.updateChecklistProgress();
         this.refreshOutline();
         this.triggerMenus?.update();
+        this.tableBar?.update();
         if (!this.findBarEl.classList.contains("hidden")) {
           this.syncFindHighlights(false);
         }
         this.scheduleAutosave();
       },
       onSelectionUpdate: () => {
+        if (this.isActiveNotePlain()) return;
         this.syncToolbarState();
         this.triggerMenus?.update();
         this.bubbleMenu?.update();
+        this.tableBar?.update();
         if (this.formatPainterArmed && this.copiedFormat && this.editor) {
           const { empty } = this.editor.state.selection;
           if (!empty) {
@@ -1225,7 +1737,7 @@ export class NotesView {
         }
       },
       onTransaction: () => {
-        this.syncToolbarState();
+        if (!this.isActiveNotePlain()) this.syncToolbarState();
       },
       onBlur: () => {
         window.setTimeout(() => {
@@ -1235,9 +1747,33 @@ export class NotesView {
       },
     });
 
+    this.tableBar = new TableFloatingBar(this.editor);
+
+    this.plainEditor = new PlainCodeEditor(this.plainHostEl, {
+      onChange: () => {
+        if (this.isHydrating || !this.isActiveNoteEditable() || !this.isActiveNotePlain()) return;
+        this.updateWordCount();
+        if (!this.findBarEl.classList.contains("hidden")) {
+          this.syncFindHighlights(false);
+        }
+        this.scheduleAutosave();
+      },
+      onLanguageChange: (language) => {
+        if (this.isHydrating || !this.activeNote || !this.isActiveNoteEditable()) return;
+        this.activeNote.plainLanguage = language;
+        this.scheduleAutosave(true);
+      },
+      onCursorOrStatsChange: () => {
+        if (!this.isActiveNotePlain()) return;
+        this.updatePlainCursorIndicator();
+        this.updateWordCount();
+      },
+    });
+
     this.triggerMenus = new EditorTriggerMenus(this.editor, {
       getNotes: () => this.getAllNotes(),
       getTags: () => this.collectAllTags(),
+      getEvents: () => this.callbacks.onGetEvents?.() ?? [],
       onTriggerImageUpload: () => {
         this.imageFileInputEl.value = "";
         this.imageFileInputEl.click();
@@ -1245,11 +1781,46 @@ export class NotesView {
       onCreateOrOpenLinkedNote: (title) => {
         void this.createAndLinkNote(title);
       },
+      onOpenSymbolsPicker: () => {
+        this.openSymbolsPicker();
+      },
     });
 
     this.bubbleMenu = new EditorBubbleMenu(this.editor, {
       onOpenLink: () => void this.openLinkPrompt(),
+      onAddComment: () => void this.commentsCtrl.addForSelection(),
     });
+
+    this.commentsCtrl = new CommentsPanelController(
+      this.commentsPanelEl,
+      this.commentsListEl,
+      this.commentsBtnEl,
+      this.commentsBadgeEl,
+      {
+        getActiveNote: () => this.activeNote,
+        getEditor: () => this.editor,
+        getEditorPaperEl: () => this.editorPaperEl,
+        isActiveNotePlain: () => this.isActiveNotePlain(),
+        isActiveNoteEditable: () => this.isActiveNoteEditable(),
+        onNoteMarksChanged: () => this.scheduleAutosave(true),
+      }
+    );
+
+    this.tabsSplitCtrl = new TabsSplitController(
+      this.tabsBarEl,
+      this.splitPaneEl,
+      this.splitSelectEl,
+      this.splitBodyEl,
+      this.splitBtnEl,
+      {
+        getAllActiveNotes: () => this.allActiveNotesCache,
+        getActiveNoteId: () => this.activeNote?.id ?? null,
+        isViewVisible: () => !this.root.classList.contains("hidden"),
+        onSelectNote: (noteId) => this.selectNote(noteId),
+      }
+    );
+
+    this.attachmentsCtrl = new NoteAttachmentsController(this.attachmentsStripEl);
 
     this.syncSpellcheckDom();
     this.syncZoomAndWidthDom();
@@ -1312,12 +1883,73 @@ export class NotesView {
       this.sidebarCollapsed = false;
     }
     this.applySidebarState();
+    this.initPaneResizers();
 
     // Outline close & scroll sync
     this.root.querySelector("#btn-close-outline")!.addEventListener("click", () => this.toggleOutline(false));
     this.editorScrollWrapEl.addEventListener("scroll", () => {
       this.bubbleMenu?.hide();
+      this.tableBar?.update();
       if (this.outlineOpen) this.highlightVisibleOutlineItem();
+    });
+
+    // Global search button
+    this.root.querySelector("#btn-global-search")!.addEventListener("click", () => {
+      this.openGlobalSearch();
+    });
+
+    // Sort & combined quick filters
+    this.sortSelectEl.addEventListener("change", () => {
+      this.noteSortBy = this.sortSelectEl.value as "updated" | "created" | "title" | "mode";
+      this.renderNotesList();
+    });
+    this.filterSelectEl.addEventListener("change", () => {
+      this.noteQuickFilter = this.filterSelectEl.value as
+        | "all"
+        | "rich"
+        | "plain"
+        | "tasks"
+        | "encrypted";
+      this.renderNotesList();
+    });
+
+    // Encrypted gate unlock & session re-lock / remove encryption
+    this.root
+      .querySelector<HTMLFormElement>("#encrypted-gate-form")!
+      .addEventListener("submit", (e) => {
+        e.preventDefault();
+        void this.unlockActiveEncryptedNote();
+      });
+    this.root.querySelector("#btn-relock-encrypted")!.addEventListener("click", () => {
+      void this.lockEncryptedNoteNow();
+    });
+    this.root.querySelector("#btn-remove-encryption")!.addEventListener("click", () => {
+      void this.handleRemoveEncryption();
+    });
+
+    // Checklist progress menu
+    this.checklistPillEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.checklistMenuEl.classList.toggle("hidden");
+    });
+    this.checklistMenuEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-chk-act]");
+      if (!btn || !this.editor || !this.isActiveNoteEditable()) return;
+      this.checklistMenuEl.classList.add("hidden");
+      const mode = btn.dataset.chkAct as "moveBottom" | "removeCompleted";
+      const count = manageChecklistItems(this.editor, mode);
+      if (count > 0) {
+        showStatusToast(
+          mode === "moveBottom"
+            ? "Tareas completadas movidas al final"
+            : `Se eliminaron ${count} tareas completadas`,
+          "success"
+        );
+      } else {
+        showStatusToast("No había tareas completadas por mover o quitar", "info");
+      }
+      this.updateChecklistProgress();
     });
 
     // Save retry & Format painter cancel
@@ -1438,13 +2070,13 @@ export class NotesView {
     });
 
     this.titleInputEl.addEventListener("input", () => {
-      if (this.isHydrating || !this.activeNote || this.activeNote.deletedAt) return;
+      if (this.isHydrating || !this.isActiveNoteEditable() || !this.activeNote) return;
       this.activeNote.title = this.titleInputEl.value;
       this.scheduleAutosave();
     });
 
     this.folderSelectEl.addEventListener("change", () => {
-      if (this.isHydrating || !this.activeNote || this.activeNote.deletedAt) return;
+      if (this.isHydrating || !this.isActiveNoteEditable() || !this.activeNote) return;
       this.activeNote.folderId = this.folderSelectEl.value || null;
       this.scheduleAutosave(true);
     });
@@ -1456,6 +2088,23 @@ export class NotesView {
       this.pinBtnEl.classList.toggle("active", updated.isPinned);
       await this.refreshNotes();
     });
+
+    const handleToggleLock = async () => {
+      if (!this.activeNote || this.activeNote.deletedAt) return;
+      await this.flushPendingSave();
+      const updated = await api.toggleLockNote(this.activeNote.id);
+      this.activeNote = updated;
+      this.applyActiveNoteModeAndLock();
+      await this.refreshNotes();
+      showStatusToast(
+        updated.isLocked
+          ? "Nota bloqueada en modo solo lectura"
+          : "Edición desbloqueada",
+        "info"
+      );
+    };
+    this.lockBtnEl.addEventListener("click", () => void handleToggleLock());
+    this.root.querySelector("#btn-unlock-note")!.addEventListener("click", () => void handleToggleLock());
 
     // Safe autosave flush
     window.addEventListener("beforeunload", () => void this.flushPendingSave());
@@ -1488,6 +2137,7 @@ export class NotesView {
       exportMenu,
       noteMoreMenu,
       this.statsPopoverEl,
+      this.checklistMenuEl,
     ];
 
     const closeAllPopovers = (except?: HTMLElement) => {
@@ -1567,6 +2217,17 @@ export class NotesView {
       if (act === "outline") this.toggleOutline();
       else if (act === "history") void this.openVersionHistory();
       else if (act === "save-template") void this.saveActiveNoteAsTemplate();
+      else if (act === "attach-file") {
+        if (this.activeNote && this.isActiveNoteEditable()) {
+          void this.attachmentsCtrl.pickAndAttach(this.activeNote.id);
+        }
+      } else if (act === "encrypt-toggle") {
+        if (this.activeNote?.isEncrypted) {
+          void this.handleRemoveEncryption();
+        } else {
+          void this.handleEncryptActiveNote();
+        }
+      } else if (act === "convert-mode") void this.convertActiveNoteMode();
       else if (act === "duplicate") void this.duplicateActiveNote();
       else if (act === "delete") void this.moveActiveNoteToTrash();
     });
@@ -1577,7 +2238,7 @@ export class NotesView {
       .addEventListener("click", (e) => togglePopover(moreFmtMenu, e));
     moreFmtMenu.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (!this.editor || this.activeNote?.deletedAt) return;
+      if (!this.editor || !this.isActiveNoteEditable()) return;
       const caseBtn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-case-mode]");
       if (caseBtn) {
         const ok = applyTextCaseToSelection(this.editor, caseBtn.dataset.caseMode as TextCaseMode);
@@ -1590,9 +2251,19 @@ export class NotesView {
         }
         return;
       }
+      const lineOpBtn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-rich-line-op]");
+      if (lineOpBtn) {
+        moreFmtMenu.classList.add("hidden");
+        this.runRichLineOperation(lineOpBtn.dataset.richLineOp!);
+        return;
+      }
       const cmdBtn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-more-cmd]");
       if (!cmdBtn) return;
       moreFmtMenu.classList.add("hidden");
+      if (cmdBtn.dataset.moreCmd === "pastePlain") {
+        void this.pastePlainTextIntoRichEditor();
+        return;
+      }
       const chain = this.editor.chain().focus();
       switch (cmdBtn.dataset.moreCmd) {
         case "superscript":
@@ -1610,8 +2281,23 @@ export class NotesView {
         case "hr":
           chain.setHorizontalRule().run();
           break;
+        case "callout":
+          chain.setCallout("info").run();
+          break;
+        case "toggle":
+          chain.insertToggleBlock("Sección desplegable").run();
+          break;
+        case "toc":
+          chain.insertTocBlock().run();
+          break;
+        case "pageBreak":
+          chain.insertPageBreak().run();
+          break;
+        case "symbol":
+          this.openSymbolsPicker();
+          break;
         case "clearFormat":
-          chain.unsetAllMarks().unsetLineHeight().unsetParagraphSpacing().clearNodes().run();
+          chain.unsetAllMarks().unsetLineHeight().unsetParagraphSpacing().resetParagraphIndent().clearNodes().run();
           break;
       }
     });
@@ -1631,6 +2317,7 @@ export class NotesView {
       else if (val === "h1") chain.setHeading({ level: 1 }).run();
       else if (val === "h2") chain.setHeading({ level: 2 }).run();
       else if (val === "h3") chain.setHeading({ level: 3 }).run();
+      else if (val === "h4") chain.setHeading({ level: 4 }).run();
       headingMenu.classList.add("hidden");
     });
 
@@ -1903,11 +2590,22 @@ export class NotesView {
       }
     });
 
-    // Find & Replace with Highlight + Prev/Next + Escape
+    // Find & Replace with Highlight + Aa / \b / Regex + Prev/Next + Escape
     this.root.querySelector("#btn-toggle-find")!.addEventListener("click", () => this.toggleFindBar());
     this.root.querySelector("#btn-close-find")!.addEventListener("click", () => this.closeFindBar());
     this.root.querySelector("#btn-find-prev")!.addEventListener("click", () => this.stepFindMatch(-1));
     this.root.querySelector("#btn-find-next")!.addEventListener("click", () => this.stepFindMatch(1));
+
+    const toggleFindOpt = (key: keyof FindOptions, btn: HTMLButtonElement) => {
+      this.findOptions[key] = !this.findOptions[key];
+      btn.classList.toggle("active", this.findOptions[key]);
+      this.findActiveIndex = 0;
+      this.syncFindHighlights(true);
+    };
+    this.findCaseBtnEl.addEventListener("click", () => toggleFindOpt("caseSensitive", this.findCaseBtnEl));
+    this.findWordBtnEl.addEventListener("click", () => toggleFindOpt("wholeWord", this.findWordBtnEl));
+    this.findRegexBtnEl.addEventListener("click", () => toggleFindOpt("useRegex", this.findRegexBtnEl));
+
     this.findInputEl.addEventListener("input", () => {
       this.findActiveIndex = 0;
       this.syncFindHighlights(true);
@@ -1992,13 +2690,21 @@ export class NotesView {
           chain.toggleTaskList().run();
           break;
         case "indent": {
-          const itemType = this.editor.isActive("taskItem") ? "taskItem" : "listItem";
-          chain.sinkListItem(itemType).run();
+          if (this.editor.isActive("listItem") || this.editor.isActive("taskItem")) {
+            const itemType = this.editor.isActive("taskItem") ? "taskItem" : "listItem";
+            chain.sinkListItem(itemType).run();
+          } else {
+            chain.indentParagraph().run();
+          }
           break;
         }
         case "outdent": {
-          const itemType = this.editor.isActive("taskItem") ? "taskItem" : "listItem";
-          chain.liftListItem(itemType).run();
+          if (this.editor.isActive("listItem") || this.editor.isActive("taskItem")) {
+            const itemType = this.editor.isActive("taskItem") ? "taskItem" : "listItem";
+            chain.liftListItem(itemType).run();
+          } else {
+            chain.outdentParagraph().run();
+          }
           break;
         }
         case "blockquote":
@@ -2176,6 +2882,8 @@ export class NotesView {
             title: `${src.title || "Sin título"} (copia)`,
             contentHtml: src.contentHtml,
             contentPlain: src.contentPlain,
+            editorMode: src.editorMode,
+            plainLanguage: src.plainLanguage,
           });
           await this.refreshNotes();
           await this.selectNote(copy.id);
@@ -2256,14 +2964,162 @@ export class NotesView {
     });
   }
 
-  private async duplicateActiveNote(): Promise<void> {
-    if (!this.activeNote || !this.editor) return;
+  private async pastePlainTextIntoRichEditor(): Promise<void> {
+    if (!this.editor || !this.isActiveNoteEditable() || this.isActiveNotePlain()) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) return;
+      const lines = text.replace(/\r\n/g, "\n").split("\n");
+      if (lines.length === 1) {
+        this.editor.chain().focus().insertContent(lines[0]).run();
+      } else {
+        const html = plainTextToRichParagraphsHtml(text);
+        this.editor.chain().focus().insertContent(html).run();
+      }
+    } catch {
+      showStatusToast(
+        "No se pudo leer el portapapeles directamente. Usa Ctrl+V (Minerva limpiará el formato externo automáticamente).",
+        "info"
+      );
+    }
+  }
+
+  private runRichLineOperation(op: string): void {
+    if (!this.editor || !this.isActiveNoteEditable() || this.isActiveNotePlain()) return;
+    switch (op) {
+      case "moveUp":
+        moveRichBlock(this.editor, -1);
+        break;
+      case "moveDown":
+        moveRichBlock(this.editor, 1);
+        break;
+      case "duplicate":
+        duplicateRichBlockOrSelection(this.editor);
+        break;
+      case "sortAsc":
+      case "sortDesc": {
+        const res = sortRichBlocks(this.editor, op === "sortAsc" ? "asc" : "desc");
+        if (res.changed) {
+          showStatusToast(
+            op === "sortAsc" ? "Elementos ordenados (A → Z)" : "Elementos ordenados (Z → A)",
+            "success"
+          );
+        } else if (res.reason) {
+          showStatusToast(res.reason, "info");
+        }
+        break;
+      }
+      case "dedupe": {
+        const { removedCount } = dedupeRichBlocks(this.editor);
+        if (removedCount > 0) {
+          showStatusToast(
+            `Se ${removedCount === 1 ? "eliminó 1 bloque duplicado" : `eliminaron ${removedCount} bloques duplicados`}`,
+            "success"
+          );
+        } else {
+          showStatusToast("No se encontraron bloques duplicados", "info");
+        }
+        break;
+      }
+      case "cleanWs": {
+        const changed = cleanRichWhitespace(this.editor);
+        showStatusToast(
+          changed ? "Saltos vacíos sobrantes limpiados" : "El documento no tiene saltos vacíos redundantes",
+          changed ? "success" : "info"
+        );
+        break;
+      }
+    }
+  }
+
+  private async convertActiveNoteMode(): Promise<void> {
+    if (!this.activeNote || this.activeNote.deletedAt) return;
+    if (this.activeNote.isLocked) {
+      showStatusToast("Desbloquea la nota primero para cambiar su estilo", "info");
+      return;
+    }
     await this.flushPendingSave();
+
+    const currentlyPlain = this.activeNote.editorMode === "plain";
+    if (currentlyPlain) {
+      const ok = await confirmDialog({
+        title: "Convertir a Estilo Completo",
+        message:
+          "Esta nota pasará al editor enriquecido (Word / Docs) conservando su texto actual. ¿Deseas continuar?",
+        confirmText: "Convertir a Completo",
+      });
+      if (!ok) return;
+      const plain = this.plainEditor?.getText() ?? this.activeNote.contentPlain;
+      const html =
+        this.activeNote.plainLanguage && this.activeNote.plainLanguage !== "plaintext"
+          ? plainTextToSafeHtml(plain, this.activeNote.plainLanguage)
+          : plainTextToRichParagraphsHtml(plain);
+
+      const updated = await api.updateNote({
+        id: this.activeNote.id,
+        folderId: this.activeNote.folderId,
+        title: this.titleInputEl.value.trim() || "Sin título",
+        contentHtml: html,
+        contentPlain: plain,
+        isPinned: this.activeNote.isPinned,
+        editorMode: "rich",
+        plainLanguage: this.activeNote.plainLanguage,
+        isLocked: this.activeNote.isLocked,
+      });
+      await this.refreshNotes();
+      await this.selectNote(updated.id);
+      showStatusToast("Nota convertida a Estilo Completo", "success");
+    } else {
+      const ok = await confirmDialog({
+        title: "Convertir a Estilo Básico (Texto / Código)",
+        message:
+          "Se conservará únicamente el texto plano (se perderá formato visual, tablas e imágenes). Se guardará una instantánea previa en el Historial por seguridad. ¿Continuar?",
+        confirmText: "Convertir a Básico",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api.createNoteSnapshot(this.activeNote.id, "pre-restore");
+      } catch {
+        // non-blocking
+      }
+      const plain = this.editor?.getText({ blockSeparator: "\n" }) ?? this.activeNote.contentPlain;
+      const html = plainTextToSafeHtml(plain, "plaintext");
+      const updated = await api.updateNote({
+        id: this.activeNote.id,
+        folderId: this.activeNote.folderId,
+        title: this.titleInputEl.value.trim() || "Sin título",
+        contentHtml: html,
+        contentPlain: plain,
+        isPinned: this.activeNote.isPinned,
+        editorMode: "plain",
+        plainLanguage: "plaintext",
+        isLocked: this.activeNote.isLocked,
+      });
+      await this.refreshNotes();
+      await this.selectNote(updated.id);
+      showStatusToast("Nota convertida a Estilo Básico (respaldo guardado en Historial)", "success");
+    }
+  }
+
+  private async duplicateActiveNote(): Promise<void> {
+    if (!this.activeNote) return;
+    await this.flushPendingSave();
+    const isPlain = this.activeNote.editorMode === "plain";
+    const plain = isPlain
+      ? (this.plainEditor?.getText() ?? this.activeNote.contentPlain)
+      : (this.editor?.getText({ blockSeparator: " " }).trim() ?? this.activeNote.contentPlain);
+    const html = isPlain
+      ? plainTextToSafeHtml(plain, this.plainEditor?.getLanguage() ?? this.activeNote.plainLanguage)
+      : (this.editor?.getHTML() ?? this.activeNote.contentHtml);
+
     const copy = await api.createNote({
       folderId: this.activeNote.folderId,
       title: `${this.activeNote.title || "Sin título"} (copia)`,
-      contentHtml: this.editor.getHTML(),
-      contentPlain: this.editor.getText({ blockSeparator: " " }).trim(),
+      contentHtml: html,
+      contentPlain: plain,
+      editorMode: this.activeNote.editorMode,
+      plainLanguage: this.activeNote.plainLanguage,
     });
     await this.refreshNotes();
     await this.selectNote(copy.id);
@@ -2309,20 +3165,45 @@ export class NotesView {
     });
   }
 
+  private buildHierarchicalFolders(): Array<{ folder: Folder; depth: number }> {
+    const byParent = new Map<string | null, Folder[]>();
+    const validIds = new Set(this.folders.map((f) => f.id));
+    for (const f of this.folders) {
+      const pid = f.parentId && validIds.has(f.parentId) ? f.parentId : null;
+      const list = byParent.get(pid) ?? [];
+      list.push(f);
+      byParent.set(pid, list);
+    }
+    const ordered: Array<{ folder: Folder; depth: number }> = [];
+    const visited = new Set<string>();
+    const walk = (pid: string | null, depth: number) => {
+      for (const f of byParent.get(pid) ?? []) {
+        if (visited.has(f.id)) continue;
+        visited.add(f.id);
+        ordered.push({ folder: f, depth });
+        walk(f.id, Math.min(2, depth + 1));
+      }
+    };
+    walk(null, 0);
+    return ordered;
+  }
+
   private renderFolders(): void {
     this.trashToggleBtnEl.classList.toggle("active", this.viewingTrash);
+    const tree = this.buildHierarchicalFolders();
     const chips: string[] = [
       `<button class="folder-chip ${!this.viewingTrash && this.selectedFolderId === null ? "active" : ""}" data-folder="">Todas</button>`,
-      ...this.folders.map(
-        (f) => `
-          <div class="folder-chip-wrap">
+      ...tree.map(
+        ({ folder: f, depth }) => `
+          <div class="folder-chip-wrap ${depth > 0 ? `folder-depth-${depth}` : ""}">
             <button class="folder-chip ${!this.viewingTrash && this.selectedFolderId === f.id ? "active" : ""}" data-folder="${f.id}">
+              ${depth > 0 ? `<span class="folder-branch-glyph">↳</span>` : ""}
               <span class="dot" style="background:${escapeHtml(f.color)}"></span>
               <span>${escapeHtml(f.name)}</span>
             </button>
-            <button type="button" class="folder-more-btn" data-folder-menu="${f.id}" title="Opciones de carpeta">${icons.moreHorizontal(12)}</button>
+            <button type="button" class="folder-more-btn" data-folder-menu="${f.id}" title="Opciones de carpeta">${icons.moreHorizontal(15)}</button>
             <div class="folder-action-menu hidden" data-folder-popover="${f.id}">
-              <button type="button" data-edit-folder="${f.id}">${icons.edit(12)} <span>Renombrar / color</span></button>
+              <button type="button" data-edit-folder="${f.id}">${icons.edit(12)} <span>Renombrar / subcarpeta</span></button>
               <button type="button" class="danger-link" data-del-folder="${f.id}">${icons.trash(12)} <span>Eliminar</span></button>
             </div>
           </div>`
@@ -2376,13 +3257,20 @@ export class NotesView {
         const id = btn.dataset.editFolder!;
         const f = this.folders.find((x) => x.id === id);
         if (!f) return;
-        const res = await folderDialog({ name: f.name, color: f.color });
+        const res = await folderDialog(
+          { id: f.id, name: f.name, color: f.color, parentId: f.parentId },
+          this.folders
+        );
         if (!res) return;
-        await api.updateFolder(id, res.name, res.color);
-        this.folders = await api.listFolders();
-        this.renderFolders();
-        this.renderNotesList();
-        showStatusToast(`Carpeta actualizada a "${res.name}"`, "success");
+        try {
+          await api.updateFolder(id, res.name, res.color, res.parentId);
+          this.folders = await api.listFolders();
+          this.renderFolders();
+          this.renderNotesList();
+          showStatusToast(`Carpeta actualizada a "${res.name}"`, "success");
+        } catch (err) {
+          showStatusToast(String(err), "error");
+        }
       });
     });
 
@@ -2411,9 +3299,11 @@ export class NotesView {
     const currentFolder = this.activeNote?.folderId ?? "";
     this.folderSelectEl.innerHTML = [
       `<option value="">Sin carpeta</option>`,
-      ...this.folders.map(
-        (f) =>
-          `<option value="${f.id}" ${currentFolder === f.id ? "selected" : ""}>${escapeHtml(f.name)}</option>`
+      ...tree.map(
+        ({ folder: f, depth }) =>
+          `<option value="${f.id}" ${currentFolder === f.id ? "selected" : ""}>${
+            depth > 0 ? "— ".repeat(depth) : ""
+          }${escapeHtml(f.name)}</option>`
       ),
     ].join("");
   }
@@ -2461,12 +3351,19 @@ export class NotesView {
   }
 
   private async promptCreateFolder(): Promise<void> {
-    const res = await folderDialog();
+    const res = await folderDialog(
+      { name: "", color: "#2563EB", parentId: this.selectedFolderId },
+      this.folders
+    );
     if (!res) return;
-    await api.createFolder(res.name, res.color);
-    this.folders = await api.listFolders();
-    this.renderFolders();
-    showStatusToast(`Carpeta "${res.name}" creada`, "success");
+    try {
+      await api.createFolder(res.name, res.color, res.parentId);
+      this.folders = await api.listFolders();
+      this.renderFolders();
+      showStatusToast(`Carpeta "${res.name}" creada`, "success");
+    } catch (err) {
+      showStatusToast(String(err), "error");
+    }
   }
 
   private async refreshNotes(): Promise<void> {
@@ -2505,22 +3402,61 @@ export class NotesView {
 
     this.renderTags();
     this.renderNotesList();
+    this.tabsSplitCtrl?.renderTabs();
+    this.renderBacklinks();
+    void this.tabsSplitCtrl?.refreshSplit();
     this.callbacks.onNotesChanged?.(this.allActiveNotesCache);
   }
 
   private renderNotesList(): void {
-    let items = this.viewingTrash ? this.trashedNotes : this.notes;
+    let items = [...(this.viewingTrash ? this.trashedNotes : this.notes)];
     if (!this.viewingTrash && this.selectedTag) {
-      items = items.filter((n) =>
-        extractTagsFromText(`${n.title} ${n.contentPlain}`).includes(this.selectedTag!)
+      items = items.filter(
+        (n) =>
+          !n.isEncrypted &&
+          extractTagsFromText(`${n.title} ${n.contentPlain}`).includes(this.selectedTag!)
       );
+    }
+
+    if (!this.viewingTrash && this.noteQuickFilter !== "all") {
+      items = items.filter((n) => {
+        switch (this.noteQuickFilter) {
+          case "rich":
+            return n.editorMode !== "plain";
+          case "plain":
+            return n.editorMode === "plain";
+          case "tasks":
+            return !n.isEncrypted && (n.contentHtml || "").includes('data-type="taskItem"');
+          case "encrypted":
+            return n.isEncrypted;
+          default:
+            return true;
+        }
+      });
+    }
+
+    if (!this.viewingTrash) {
+      items.sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        switch (this.noteSortBy) {
+          case "created":
+            return b.createdAt.localeCompare(a.createdAt);
+          case "title":
+            return (a.title || "").localeCompare(b.title || "", "es", { sensitivity: "base" });
+          case "mode":
+            if (a.editorMode !== b.editorMode) return a.editorMode === "plain" ? 1 : -1;
+            return b.updatedAt.localeCompare(a.updatedAt);
+          default:
+            return b.updatedAt.localeCompare(a.updatedAt);
+        }
+      });
     }
 
     if (items.length === 0) {
       this.notesListEl.innerHTML = `<div class="list-empty">${
         this.viewingTrash
           ? "La papelera está vacía."
-          : `No hay notas ${this.searchQuery || this.selectedTag ? "que coincidan" : "en esta vista"}.`
+          : `No hay notas ${this.searchQuery || this.selectedTag || this.noteQuickFilter !== "all" ? "que coincidan" : "en esta vista"}.`
       }</div>`;
       return;
     }
@@ -2530,12 +3466,26 @@ export class NotesView {
       .map((n) => {
         const active = this.activeNote?.id === n.id;
         const folder = n.folderId ? folderMap.get(n.folderId) : null;
-        const snippet = (n.contentPlain || "Sin contenido").replace(/\s+/g, " ").slice(0, 88);
-        const noteTags = extractTagsFromText(`${n.title} ${n.contentPlain}`).slice(0, 3);
+        const snippet = n.isEncrypted
+          ? "Contenido cifrado — haz clic para desbloquear"
+          : (n.contentPlain || "Sin contenido").replace(/\s+/g, " ").slice(0, 88);
+        const noteTags = n.isEncrypted
+          ? []
+          : extractTagsFromText(`${n.title} ${n.contentPlain}`).slice(0, 3);
+        const modeBadge = n.isEncrypted
+          ? `<span class="note-mode-badge note-enc-badge" title="Nota cifrada (Argon2id + AES-256-GCM)">${icons.shieldLock(10)}</span>`
+          : n.editorMode === "plain"
+            ? `<span class="note-mode-badge" title="Nota en Estilo Básico (${escapeHtml(n.plainLanguage)})">${escapeHtml(getPlainLanguageBadge(n.plainLanguage))}</span>`
+            : "";
+        const lockIcon =
+          n.isLocked && !n.isEncrypted
+            ? `<span class="lock-inline" title="Solo lectura">${icons.lock(11)}</span>`
+            : "";
         return `
           <div class="note-card ${active ? "active" : ""} ${n.deletedAt ? "trashed-card" : ""}" data-note-id="${n.id}" draggable="${!n.deletedAt}" tabindex="0" role="button">
             <div class="note-card-top">
-              <span class="note-card-title">${n.isPinned ? `<span class="pin-inline">${icons.pin(12)}</span>` : ""}${escapeHtml(n.title || "Sin título")}</span>
+              <span class="note-card-title">${n.isPinned ? `<span class="pin-inline">${icons.pin(12)}</span>` : ""}${lockIcon}${escapeHtml(n.title || "Sin título")}</span>
+              ${modeBadge}
             </div>
             <p class="note-card-snippet">${escapeHtml(snippet)}</p>
             ${
@@ -2584,6 +3534,220 @@ export class NotesView {
     });
   }
 
+  private applyActiveNoteModeAndLock(): void {
+    if (!this.activeNote) return;
+    const isTrashed = Boolean(this.activeNote.deletedAt);
+    const isEncrypted = Boolean(this.activeNote.isEncrypted);
+    const isUnlocked = this.isActiveNoteUnlocked();
+    const isEncryptedLocked = isEncrypted && !isUnlocked;
+    const isLocked = Boolean(this.activeNote.isLocked) && !isTrashed;
+    const isReadOnly = isTrashed || isLocked || isEncryptedLocked;
+    const isPlain = this.activeNote.editorMode === "plain";
+
+    this.titleInputEl.readOnly = isReadOnly;
+    this.folderSelectEl.disabled = isReadOnly;
+    this.pinBtnEl.disabled = isTrashed;
+    this.pinBtnEl.classList.toggle("active", this.activeNote.isPinned);
+
+    this.lockBtnEl.disabled = isTrashed || isEncryptedLocked;
+    this.lockBtnEl.classList.toggle("active", isLocked);
+    this.lockBtnEl.innerHTML = isLocked ? icons.lock(15) : icons.unlock(15);
+    this.lockBtnEl.title = isLocked
+      ? "Desbloquear edición (actualmente solo lectura)"
+      : "Bloquear en modo solo lectura";
+
+    this.trashBannerEl.classList.toggle("hidden", !isTrashed);
+    this.lockBannerEl.classList.toggle("hidden", !isLocked || isEncryptedLocked);
+    this.encryptedBannerEl.classList.toggle("hidden", !(isEncrypted && isUnlocked && !isTrashed));
+    this.encryptedGateEl.classList.toggle("hidden", !isEncryptedLocked);
+
+    this.toolbarEl.classList.toggle("hidden", isPlain || isReadOnly || isEncryptedLocked);
+    this.editorScrollWrapEl.classList.toggle("hidden", isPlain || isEncryptedLocked);
+    this.plainHostEl.classList.toggle("hidden", !isPlain || isEncryptedLocked);
+    this.cursorPosEl.classList.toggle("hidden", !isPlain || isEncryptedLocked);
+
+    if (isEncryptedLocked) {
+      this.outlinePanelEl.classList.add("hidden");
+      this.linkBarEl.classList.add("hidden");
+      this.bubbleMenu?.hide();
+      this.triggerMenus?.hide();
+      this.tableBar?.hide();
+      this.editor?.setEditable(false);
+      this.plainEditor?.setReadOnly(true);
+    } else if (isPlain) {
+      this.outlinePanelEl.classList.add("hidden");
+      this.linkBarEl.classList.add("hidden");
+      this.bubbleMenu?.hide();
+      this.triggerMenus?.hide();
+      this.plainEditor?.setReadOnly(isReadOnly);
+      this.plainEditor?.setToolbarVisible(!isTrashed);
+      this.editor?.setEditable(false);
+    } else {
+      this.outlinePanelEl.classList.toggle("hidden", !this.outlineOpen);
+      this.editor?.setEditable(!isReadOnly);
+      this.plainEditor?.setReadOnly(true);
+    }
+
+    this.convertModeLabelEl.textContent = isPlain
+      ? "Convertir a Estilo Completo (Documento)"
+      : "Convertir a Estilo Básico (Texto / Código)";
+    this.encryptActionLabelEl.textContent = isEncrypted
+      ? "Quitar cifrado de la nota"
+      : "Cifrar con contraseña";
+
+    const replaceInput = this.replaceInputEl;
+    const repOne = this.root.querySelector<HTMLButtonElement>("#btn-replace-one");
+    const repAll = this.root.querySelector<HTMLButtonElement>("#btn-replace-all");
+    if (replaceInput) replaceInput.disabled = isReadOnly;
+    if (repOne) repOne.disabled = isReadOnly;
+    if (repAll) repAll.disabled = isReadOnly;
+
+    this.saveStatusEl.textContent = isTrashed
+      ? "En papelera"
+      : isEncryptedLocked
+        ? "Cifrada"
+        : isLocked
+          ? "Solo lectura"
+          : "Guardado";
+  }
+
+  private resetCryptoAutoLockTimer(): void {
+    if (this.cryptoAutoLockTimer !== null) {
+      window.clearTimeout(this.cryptoAutoLockTimer);
+      this.cryptoAutoLockTimer = null;
+    }
+    if (this.unlockedPasswords.size === 0) return;
+    this.cryptoAutoLockTimer = window.setTimeout(() => {
+      this.cryptoAutoLockTimer = null;
+      void this.lockAllEncryptedNotes(true);
+    }, 5 * 60 * 1000);
+  }
+
+  private async lockAllEncryptedNotes(dueToTimeout: boolean): Promise<void> {
+    if (this.activeNote?.isEncrypted && this.isActiveNoteUnlocked()) {
+      await this.flushPendingSave();
+    }
+    this.unlockedPasswords.clear();
+    if (this.activeNote?.isEncrypted) {
+      this.isHydrating = true;
+      this.editor?.commands.setContent("<p></p>", false);
+      this.plainEditor?.setContent("", "plaintext");
+      this.isHydrating = false;
+      this.applyActiveNoteModeAndLock();
+      void this.attachmentsCtrl.loadForNote(this.activeNote.id, true, true);
+    }
+    if (dueToTimeout) {
+      showStatusToast("Notas cifradas bloqueadas automáticamente por inactividad", "info");
+    }
+  }
+
+  private async lockEncryptedNoteNow(): Promise<void> {
+    if (!this.activeNote?.isEncrypted) return;
+    await this.flushPendingSave();
+    this.unlockedPasswords.delete(this.activeNote.id);
+    this.isHydrating = true;
+    this.editor?.commands.setContent("<p></p>", false);
+    this.plainEditor?.setContent("", "plaintext");
+    this.isHydrating = false;
+    this.applyActiveNoteModeAndLock();
+    void this.attachmentsCtrl.loadForNote(this.activeNote.id, true, true);
+    showStatusToast("Nota cifrada bloqueada", "info");
+  }
+
+  private async unlockActiveEncryptedNote(): Promise<void> {
+    if (!this.activeNote?.isEncrypted) return;
+    const input = this.root.querySelector<HTMLInputElement>("#encrypted-gate-input")!;
+    const errEl = this.root.querySelector<HTMLElement>("#encrypted-gate-error")!;
+    const password = input.value;
+    if (!password) return;
+    errEl.classList.add("hidden");
+
+    try {
+      const dec = await api.decryptNoteView(this.activeNote.id, password);
+      this.unlockedPasswords.set(this.activeNote.id, password);
+      this.resetCryptoAutoLockTimer();
+      input.value = "";
+
+      this.isHydrating = true;
+      if (this.activeNote.editorMode === "plain") {
+        this.plainEditor?.setContent(dec.plain || "", this.activeNote.plainLanguage || "plaintext");
+        this.editor?.commands.setContent("<p></p>", false);
+      } else {
+        this.editor?.commands.setContent(dec.html || "<p></p>", false);
+      }
+      this.applyActiveNoteModeAndLock();
+      this.isHydrating = false;
+
+      this.updateWordCount();
+      this.updatePlainCursorIndicator();
+      this.updateChecklistProgress();
+      void this.attachmentsCtrl.loadForNote(
+        this.activeNote.id,
+        !this.isActiveNoteEditable(),
+        false
+      );
+      if (this.activeNote.editorMode !== "plain") {
+        this.refreshOutline();
+        this.syncToolbarState();
+      }
+      showStatusToast("Nota desbloqueada", "success");
+    } catch (err) {
+      errEl.textContent = String(err).replace(/^Error:\s*/i, "");
+      errEl.classList.remove("hidden");
+      input.select();
+    }
+  }
+
+  private async handleEncryptActiveNote(): Promise<void> {
+    if (!this.activeNote || this.activeNote.deletedAt || this.activeNote.isEncrypted) return;
+    await this.flushPendingSave();
+    const password = await promptEncryptPasswordDialog(this.activeNote.title || "Sin título");
+    if (!password) return;
+    try {
+      const updated = await api.encryptNote(this.activeNote.id, password);
+      this.unlockedPasswords.delete(updated.id);
+      this.activeNote = updated;
+      await this.refreshNotes();
+      await this.selectNote(updated.id);
+      showStatusToast("Nota cifrada correctamente con Argon2id + AES-256-GCM", "success");
+    } catch (err) {
+      showStatusToast(`No se pudo cifrar la nota: ${err}`, "error");
+    }
+  }
+
+  private async handleRemoveEncryption(): Promise<void> {
+    if (!this.activeNote || !this.activeNote.isEncrypted) return;
+    await this.flushPendingSave();
+    const cached = this.unlockedPasswords.get(this.activeNote.id);
+    const password =
+      cached ??
+      (await promptPasswordConfirmDialog(
+        "Quitar cifrado de la nota",
+        "Introduce la contraseña para descifrar la nota de forma permanente y volver a indexarla en las búsquedas.",
+        "Quitar cifrado"
+      ));
+    if (!password) return;
+    try {
+      const updated = await api.removeNoteEncryption(this.activeNote.id, password);
+      this.unlockedPasswords.delete(updated.id);
+      this.activeNote = updated;
+      await this.refreshNotes();
+      await this.selectNote(updated.id);
+      showStatusToast("Cifrado eliminado; la nota vuelve a ser editable normalmente", "success");
+    } catch (err) {
+      showStatusToast(`No se pudo quitar el cifrado: ${err}`, "error");
+    }
+  }
+
+  private updatePlainCursorIndicator(): void {
+    if (!this.plainEditor || !this.isActiveNotePlain()) return;
+    const c = this.plainEditor.getCursorInfo();
+    this.cursorPosEl.textContent =
+      c.selectedChars > 0
+        ? `Ln ${c.line}, Col ${c.column} · Sel ${c.selectedChars} (${c.selectedLines} lín)`
+        : `Ln ${c.line}, Col ${c.column}`;
+  }
+
   private async selectNote(id: string): Promise<void> {
     await this.flushPendingSave();
     this.disarmFormatPainter();
@@ -2595,36 +3759,149 @@ export class NotesView {
     if (!note) return;
 
     this.activeNote = note;
-    const isTrashed = Boolean(note.deletedAt);
+    const isPlain = note.editorMode === "plain";
+    const isEncrypted = Boolean(note.isEncrypted);
+    let decryptedHtml = note.contentHtml || "<p></p>";
+    let decryptedPlain = note.contentPlain || "";
+
+    if (isEncrypted) {
+      const pass = this.unlockedPasswords.get(note.id);
+      if (pass) {
+        try {
+          const dec = await api.decryptNoteView(note.id, pass);
+          decryptedHtml = dec.html;
+          decryptedPlain = dec.plain;
+          this.resetCryptoAutoLockTimer();
+        } catch {
+          this.unlockedPasswords.delete(note.id);
+        }
+      }
+    }
+
+    const isEncryptedLocked = isEncrypted && !this.unlockedPasswords.has(note.id);
 
     this.isHydrating = true;
     this.titleInputEl.value = note.title;
-    this.titleInputEl.readOnly = isTrashed;
     this.folderSelectEl.value = note.folderId ?? "";
-    this.folderSelectEl.disabled = isTrashed;
-    this.pinBtnEl.disabled = isTrashed;
-    this.pinBtnEl.classList.toggle("active", note.isPinned);
-    this.trashBannerEl.classList.toggle("hidden", !isTrashed);
-    this.toolbarEl.classList.toggle("hidden", isTrashed);
 
-    this.editor?.setEditable(!isTrashed);
-    this.editor?.commands.setContent(note.contentHtml || "<p></p>", false);
+    if (isEncryptedLocked) {
+      this.editor?.commands.setContent("<p></p>", false);
+      this.plainEditor?.setContent("", "plaintext");
+      const gateErr = this.root.querySelector<HTMLElement>("#encrypted-gate-error");
+      const gateInput = this.root.querySelector<HTMLInputElement>("#encrypted-gate-input");
+      gateErr?.classList.add("hidden");
+      if (gateInput) gateInput.value = "";
+    } else if (isPlain) {
+      this.plainEditor?.setContent(decryptedPlain, note.plainLanguage || "plaintext");
+      this.editor?.commands.setContent("<p></p>", false);
+    } else {
+      this.editor?.commands.setContent(decryptedHtml, false);
+    }
+    this.applyActiveNoteModeAndLock();
     this.isHydrating = false;
 
     this.syncSpellcheckDom();
+    this.syncZoomAndWidthDom();
 
-    this.editorPaperEl.classList.remove("paper-enter");
-    void this.editorPaperEl.offsetWidth;
-    this.editorPaperEl.classList.add("paper-enter");
+    if (!isPlain && !isEncryptedLocked) {
+      this.editorPaperEl.classList.remove("paper-enter");
+      void this.editorPaperEl.offsetWidth;
+      this.editorPaperEl.classList.add("paper-enter");
+    }
 
-    this.saveStatusEl.textContent = isTrashed ? "En papelera" : "Guardado";
     this.saveStatusEl.classList.remove("save-error");
     this.saveRetryBtnEl.classList.add("hidden");
     this.updateEditorVisibility();
+    this.updatePlainCursorIndicator();
     this.updateWordCount();
-    this.refreshOutline();
-    this.syncToolbarState();
+    this.updateChecklistProgress();
+    this.tabsSplitCtrl?.trackTab(note.id);
+    this.renderBacklinks();
+    void this.commentsCtrl?.loadForNote(note);
+    void this.attachmentsCtrl?.loadForNote(note.id, !this.isActiveNoteEditable(), isEncryptedLocked);
+    if (!isPlain && !isEncryptedLocked) {
+      this.refreshOutline();
+      this.syncToolbarState();
+    } else {
+      this.tableBar?.hide();
+    }
     this.renderNotesList();
+    if (isEncryptedLocked) {
+      this.root.querySelector<HTMLInputElement>("#encrypted-gate-input")?.focus();
+    }
+  }
+
+  public openGlobalSearch(): void {
+    openGlobalSearchModal(this.folders, (noteId, query) => {
+      void (async () => {
+        await this.openNoteById(noteId);
+        if (query) {
+          this.findInputEl.value = query;
+          this.toggleFindBar(true);
+        }
+      })();
+    });
+  }
+
+  private openSymbolsPicker(): void {
+    if (!this.isActiveNoteEditable()) return;
+    openSymbolsPickerModal((symbol) => {
+      if (this.isActiveNotePlain() && this.plainEditor) {
+        const cur = this.plainEditor.getText();
+        this.plainEditor.setContent(cur + symbol, this.plainEditor.getLanguage());
+        this.scheduleAutosave();
+      } else {
+        this.editor?.chain().focus().insertContent(symbol).run();
+      }
+    });
+  }
+
+  // ==================== BACKLINKS & CHECKLIST PROGRESS ====================
+
+  private renderBacklinks(): void {
+    if (!this.activeNote || this.isActiveNotePlain()) {
+      this.backlinksSectionEl.classList.add("hidden");
+      return;
+    }
+    const needle = `minerva-note://${this.activeNote.id}`;
+    const incoming = this.allActiveNotesCache.filter(
+      (n) => n.id !== this.activeNote!.id && (n.contentHtml || "").includes(needle)
+    );
+    if (incoming.length === 0) {
+      this.backlinksSectionEl.classList.add("hidden");
+      return;
+    }
+    this.backlinksSectionEl.classList.remove("hidden");
+    const heading = this.root.querySelector<HTMLElement>("#backlinks-heading");
+    if (heading) {
+      heading.textContent = `Enlazado desde (${incoming.length} ${incoming.length === 1 ? "nota" : "notas"})`;
+    }
+    this.backlinksListEl.innerHTML = incoming
+      .map(
+        (n) =>
+          `<button type="button" class="backlink-chip" data-backlink-id="${n.id}">${icons.notes(12)} <span>${escapeHtml(n.title || "Sin título")}</span></button>`
+      )
+      .join("");
+    this.backlinksListEl.querySelectorAll<HTMLButtonElement>("[data-backlink-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        void this.openNoteById(btn.dataset.backlinkId!);
+      });
+    });
+  }
+
+  private updateChecklistProgress(): void {
+    if (!this.editor || this.isActiveNotePlain()) {
+      this.checklistPillEl.classList.add("hidden");
+      return;
+    }
+    const { total, done } = getChecklistProgress(this.editor);
+    if (total === 0) {
+      this.checklistPillEl.classList.add("hidden");
+      return;
+    }
+    this.checklistPillEl.classList.remove("hidden");
+    this.checklistPillEl.textContent = `✓ ${done}/${total} tareas`;
+    this.checklistPillEl.classList.toggle("is-complete", done === total);
   }
 
   private updateEditorVisibility(): void {
@@ -2634,7 +3911,7 @@ export class NotesView {
   }
 
   private scheduleAutosave(immediate = false): void {
-    if (!this.activeNote || this.activeNote.deletedAt) return;
+    if (!this.isActiveNoteEditable()) return;
     this.saveStatusEl.textContent = "Guardando...";
     this.saveStatusEl.classList.remove("save-error");
     this.saveRetryBtnEl.classList.add("hidden");
@@ -2650,24 +3927,56 @@ export class NotesView {
   }
 
   private async saveActiveNoteNow(): Promise<boolean> {
-    if (!this.activeNote || !this.editor || this.activeNote.deletedAt) return false;
-    const html = this.editor.getHTML();
-    const plain = this.editor.getText({ blockSeparator: " " }).trim();
+    if (!this.activeNote || !this.isActiveNoteEditable()) return false;
+    const isPlain = this.activeNote.editorMode === "plain";
+    const plainLang = isPlain
+      ? (this.plainEditor?.getLanguage() || this.activeNote.plainLanguage || "plaintext")
+      : this.activeNote.plainLanguage;
+    const plain = isPlain
+      ? (this.plainEditor?.getText() ?? "")
+      : (this.editor?.getText({ blockSeparator: " " }).trim() ?? "");
+    const html = isPlain
+      ? plainTextToSafeHtml(plain, plainLang)
+      : (this.editor?.getHTML() ?? "<p></p>");
+
     try {
-      const updated = await api.updateNote({
-        id: this.activeNote.id,
-        folderId: this.activeNote.folderId,
-        title: this.titleInputEl.value.trim() || "Sin título",
-        contentHtml: html,
-        contentPlain: plain,
-        isPinned: this.activeNote.isPinned,
-      });
+      let updated: Note;
+      if (this.activeNote.isEncrypted) {
+        const password = this.unlockedPasswords.get(this.activeNote.id);
+        if (!password) return false;
+        this.resetCryptoAutoLockTimer();
+        updated = await api.updateEncryptedNote({
+          id: this.activeNote.id,
+          password,
+          folderId: this.activeNote.folderId,
+          title: this.titleInputEl.value.trim() || "Sin título",
+          contentHtml: html,
+          contentPlain: plain,
+          isPinned: this.activeNote.isPinned,
+          editorMode: this.activeNote.editorMode,
+          plainLanguage: plainLang,
+        });
+      } else {
+        updated = await api.updateNote({
+          id: this.activeNote.id,
+          folderId: this.activeNote.folderId,
+          title: this.titleInputEl.value.trim() || "Sin título",
+          contentHtml: html,
+          contentPlain: plain,
+          isPinned: this.activeNote.isPinned,
+          editorMode: this.activeNote.editorMode,
+          plainLanguage: plainLang,
+          isLocked: this.activeNote.isLocked,
+        });
+      }
       this.activeNote = updated;
       const now = new Date();
       this.saveStatusEl.textContent = `Guardado · ${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
       this.saveStatusEl.classList.remove("save-error");
       this.saveRetryBtnEl.classList.add("hidden");
-      await this.maybeCreateAutoSnapshot(updated);
+      if (!updated.isEncrypted) {
+        await this.maybeCreateAutoSnapshot(updated);
+      }
       await this.refreshNotes();
       return true;
     } catch (err) {
@@ -2769,13 +4078,26 @@ export class NotesView {
       if (el) el.disabled = disabled;
     };
 
-    // Real disabled states for History & List Indentation
+    // Real disabled states for History & Indentation (lists + paragraphs)
     setDisabled('[data-cmd="undo"]', !ed.can().undo());
     setDisabled('[data-cmd="redo"]', !ed.can().redo());
     const inList = ed.isActive("listItem") || ed.isActive("taskItem");
     const itemType = ed.isActive("taskItem") ? "taskItem" : "listItem";
-    setDisabled('[data-cmd="indent"]', !inList || !ed.can().sinkListItem(itemType));
-    setDisabled('[data-cmd="outdent"]', !inList || !ed.can().liftListItem(itemType));
+    const inParaOrHead = ed.isActive("paragraph") || ed.isActive("heading");
+    const currentIndent = inParaOrHead
+      ? Number(
+          (ed.isActive("heading") ? ed.getAttributes("heading") : ed.getAttributes("paragraph"))
+            .indent || 0
+        )
+      : 0;
+    setDisabled(
+      '[data-cmd="indent"]',
+      inList ? !ed.can().sinkListItem(itemType) : !inParaOrHead || currentIndent >= 6
+    );
+    setDisabled(
+      '[data-cmd="outdent"]',
+      inList ? !ed.can().liftListItem(itemType) : !inParaOrHead || currentIndent <= 0
+    );
 
     setActive('[data-cmd="bold"]', ed.isActive("bold"));
     setActive('[data-cmd="italic"]', ed.isActive("italic"));
@@ -2826,6 +4148,7 @@ export class NotesView {
     if (ed.isActive("heading", { level: 1 })) activeHeading = "h1";
     else if (ed.isActive("heading", { level: 2 })) activeHeading = "h2";
     else if (ed.isActive("heading", { level: 3 })) activeHeading = "h3";
+    else if (ed.isActive("heading", { level: 4 })) activeHeading = "h4";
     const hInfo = HEADING_STYLES.find((h) => h.id === activeHeading) ?? HEADING_STYLES[0];
     this.headingLabelEl.textContent = hInfo.label;
     this.toolbarEl
@@ -2901,6 +4224,14 @@ export class NotesView {
   }
 
   private updateWordCount(): void {
+    if (this.isActiveNotePlain() && this.plainEditor) {
+      const s = this.plainEditor.getWordStats();
+      this.wordCountBtnEl.textContent =
+        s.selectionChars > 0
+          ? `${s.selectionWords}/${s.words} palabras · ${s.lines} líneas`
+          : `${s.lines} ${s.lines === 1 ? "línea" : "líneas"} · ${s.charsWithSpaces} caracteres`;
+      return;
+    }
     if (!this.editor) return;
     const stats = computeDocumentStats(this.editor);
     this.wordCountBtnEl.textContent =
@@ -2910,6 +4241,26 @@ export class NotesView {
   }
 
   private renderStatsPopover(): void {
+    if (this.isActiveNotePlain() && this.plainEditor) {
+      const s = this.plainEditor.getWordStats();
+      const c = this.plainEditor.getCursorInfo();
+      this.statsPopoverEl.innerHTML = `
+        <div class="dd-menu-title">Estadísticas · Modo Básico</div>
+        <div class="stats-grid">
+          <span>Líneas</span><strong>${s.lines}</strong>
+          <span>Palabras</span><strong>${s.words}</strong>
+          <span>Caracteres (con espacios)</span><strong>${s.charsWithSpaces}</strong>
+          <span>Caracteres (sin espacios)</span><strong>${s.charsWithoutSpaces}</strong>
+          <span>Cursor</span><strong>Ln ${c.line}, Col ${c.column}</strong>
+          ${
+            s.selectionChars > 0
+              ? `<span>Selección</span><strong>${s.selectionChars} car · ${c.selectedLines} lín</strong>`
+              : ""
+          }
+        </div>
+      `;
+      return;
+    }
     if (!this.editor) return;
     const s = computeDocumentStats(this.editor);
     this.statsPopoverEl.innerHTML = `
@@ -2930,7 +4281,7 @@ export class NotesView {
   }
 
   private toggleFindBar(forceOpen = false): void {
-    if (this.activeNote?.deletedAt) return;
+    if (!this.activeNote) return;
     const isHidden = this.findBarEl.classList.contains("hidden");
     if (!forceOpen && !isHidden) {
       this.closeFindBar();
@@ -2945,16 +4296,30 @@ export class NotesView {
   private closeFindBar(): void {
     this.findBarEl.classList.add("hidden");
     this.findActiveIndex = 0;
+    this.findCountEl.classList.remove("find-error");
     this.editor?.commands.clearFindHighlight();
+    this.plainEditor?.clearFindHighlight();
   }
 
   private stepFindMatch(delta: -1 | 1): void {
-    if (!this.editor) return;
     const term = this.findInputEl.value;
     if (!term) return;
-    const matches = computeFindMatches(this.editor.state.doc, term);
-    if (matches.length === 0) {
-      this.findCountEl.textContent = "0 coincidencias";
+    if (this.isActiveNotePlain() && this.plainEditor) {
+      const probe = this.plainEditor.setFindHighlight(term, this.findOptions, this.findActiveIndex, false);
+      if (probe.error || probe.total === 0) {
+        this.findCountEl.textContent = probe.error ? "Regex inválida" : "0 coincidencias";
+        this.findCountEl.classList.toggle("find-error", Boolean(probe.error));
+        return;
+      }
+      this.findActiveIndex = (this.findActiveIndex + delta + probe.total) % probe.total;
+      this.syncFindHighlights(true);
+      return;
+    }
+    if (!this.editor) return;
+    const { matches, error } = computeFindMatches(this.editor.state.doc, term, this.findOptions);
+    if (error || matches.length === 0) {
+      this.findCountEl.textContent = error ? "Regex inválida" : "0 coincidencias";
+      this.findCountEl.classList.toggle("find-error", Boolean(error));
       return;
     }
     this.findActiveIndex = (this.findActiveIndex + delta + matches.length) % matches.length;
@@ -2962,23 +4327,56 @@ export class NotesView {
   }
 
   private syncFindHighlights(scrollIntoView: boolean): void {
-    if (!this.editor) return;
     const term = this.findInputEl.value;
+    this.findCountEl.classList.remove("find-error");
+
     if (!term) {
       this.findCountEl.textContent = "0 coincidencias";
+      this.editor?.commands.clearFindHighlight();
+      this.plainEditor?.clearFindHighlight();
+      return;
+    }
+
+    if (this.isActiveNotePlain() && this.plainEditor) {
+      const res = this.plainEditor.setFindHighlight(
+        term,
+        this.findOptions,
+        this.findActiveIndex,
+        scrollIntoView
+      );
+      if (res.error) {
+        this.findCountEl.textContent = "Regex inválida";
+        this.findCountEl.classList.add("find-error");
+        return;
+      }
+      if (res.total === 0) {
+        this.findActiveIndex = 0;
+        this.findCountEl.textContent = "0 coincidencias";
+        return;
+      }
+      this.findActiveIndex = res.activeIndex;
+      this.findCountEl.textContent = `${this.findActiveIndex + 1} / ${res.total}`;
+      return;
+    }
+
+    if (!this.editor) return;
+    const { matches, error } = computeFindMatches(this.editor.state.doc, term, this.findOptions);
+    if (error) {
+      this.findActiveIndex = 0;
+      this.findCountEl.textContent = "Regex inválida";
+      this.findCountEl.classList.add("find-error");
       this.editor.commands.clearFindHighlight();
       return;
     }
-    const matches = computeFindMatches(this.editor.state.doc, term);
     if (matches.length === 0) {
       this.findActiveIndex = 0;
       this.findCountEl.textContent = "0 coincidencias";
-      this.editor.commands.setFindHighlight(term, 0);
+      this.editor.commands.setFindHighlight(term, 0, this.findOptions);
       return;
     }
     this.findActiveIndex = Math.max(0, Math.min(this.findActiveIndex, matches.length - 1));
     this.findCountEl.textContent = `${this.findActiveIndex + 1} / ${matches.length}`;
-    this.editor.commands.setFindHighlight(term, this.findActiveIndex);
+    this.editor.commands.setFindHighlight(term, this.findActiveIndex, this.findOptions);
 
     if (scrollIntoView) {
       window.requestAnimationFrame(() => {
@@ -2989,17 +4387,34 @@ export class NotesView {
   }
 
   private performReplace(all: boolean): void {
-    if (!this.editor || this.activeNote?.deletedAt) return;
+    if (!this.isActiveNoteEditable()) return;
     const needle = this.findInputEl.value;
     if (!needle) return;
     const replacement = this.replaceInputEl.value;
-    const matches = computeFindMatches(this.editor.state.doc, needle);
-    if (matches.length === 0) return;
+
+    if (this.isActiveNotePlain() && this.plainEditor) {
+      const count = this.plainEditor.replaceInPlain(replacement, all);
+      if (count > 0) {
+        if (all) {
+          this.findActiveIndex = 0;
+          this.syncFindHighlights(false);
+          showStatusToast(`Se reemplazaron ${count} coincidencias`, "success");
+        } else {
+          this.syncFindHighlights(true);
+        }
+      }
+      return;
+    }
+
+    if (!this.editor) return;
+    const { matches, error } = computeFindMatches(this.editor.state.doc, needle, this.findOptions);
+    if (error || matches.length === 0) return;
 
     const tr = this.editor.state.tr;
     if (all) {
       for (const range of [...matches].reverse()) {
-        tr.insertText(replacement, range.from, range.to);
+        const rep = computeSingleReplacement(range.text, needle, replacement, this.findOptions);
+        tr.insertText(rep, range.from, range.to);
       }
       this.editor.view.dispatch(tr);
       this.findActiveIndex = 0;
@@ -3008,7 +4423,8 @@ export class NotesView {
     } else {
       const idx = Math.max(0, Math.min(this.findActiveIndex, matches.length - 1));
       const range = matches[idx];
-      tr.insertText(replacement, range.from, range.to);
+      const rep = computeSingleReplacement(range.text, needle, replacement, this.findOptions);
+      tr.insertText(rep, range.from, range.to);
       this.editor.view.dispatch(tr);
       this.syncFindHighlights(true);
     }
@@ -3036,10 +4452,25 @@ export class NotesView {
   }
 
   private async insertImageFile(file: File): Promise<void> {
-    if (!this.editor || this.activeNote?.deletedAt) return;
+    if (!this.editor || !this.activeNote || !this.isActiveNoteEditable()) return;
     try {
       const dataUrl = await compressImageToDataUrl(file, 1400);
-      this.editor.chain().focus().setImage({ src: dataUrl, alt: file.name || "Imagen" }).run();
+      let srcToInsert = dataUrl;
+
+      // For normal (unencrypted) notes, store image deduplicated via SHA-256 outside SQLite
+      if (!this.activeNote.isEncrypted) {
+        const mimeMatch = dataUrl.match(/^data:([^;]+);base64,/i);
+        const mime = mimeMatch ? mimeMatch[1] : file.type || "image/png";
+        const att = await api.saveAttachmentBase64({
+          noteId: this.activeNote.id,
+          originalName: file.name || "imagen.webp",
+          mimeType: mime,
+          dataBase64: dataUrl,
+        });
+        srcToInsert = att.assetUrl;
+      }
+
+      this.editor.chain().focus().setImage({ src: srcToInsert, alt: file.name || "Imagen" }).run();
       showStatusToast("Imagen insertada en la nota", "success");
     } catch (err) {
       showStatusToast(`No se pudo insertar la imagen: ${err}`, "error");
@@ -3047,15 +4478,21 @@ export class NotesView {
   }
 
   private async saveActiveNoteAsTemplate(): Promise<void> {
-    if (!this.activeNote || !this.editor) return;
+    if (!this.activeNote) return;
     const res = await saveTemplateDialog(this.activeNote.title || "Mi plantilla");
     if (!res) return;
+    const contentHtml = this.isActiveNotePlain()
+      ? plainTextToSafeHtml(
+          this.plainEditor?.getText() ?? this.activeNote.contentPlain,
+          this.plainEditor?.getLanguage() ?? this.activeNote.plainLanguage
+        )
+      : (this.editor?.getHTML() ?? "<p></p>");
     try {
       await api.createTemplate({
         name: res.name,
         description: res.description,
         category: res.category,
-        contentHtml: this.editor.getHTML(),
+        contentHtml,
       });
       showStatusToast(`Plantilla "${res.name}" guardada`, "success");
     } catch (err) {
@@ -3063,18 +4500,31 @@ export class NotesView {
     }
   }
 
+  private getActiveExportPayload(): { html: string; prosemirrorJson?: unknown } {
+    if (this.isActiveNotePlain() && this.plainEditor) {
+      const plain = this.plainEditor.getText();
+      const lang = this.plainEditor.getLanguage();
+      return { html: plainTextToSafeHtml(plain, lang) };
+    }
+    return {
+      html: this.editor?.getHTML() ?? "<p></p>",
+      prosemirrorJson: this.editor?.getJSON(),
+    };
+  }
+
   public async quickExportActiveNote(format: ExportFormat): Promise<void> {
-    if (!this.activeNote || !this.editor || this.isExporting) return;
+    if (!this.activeNote || this.isExporting) return;
     await this.flushPendingSave();
     this.setExportingState(true);
     try {
       if (format === "pdf") {
         showStatusToast("Generando PDF...", "info");
       }
+      const payload = this.getActiveExportPayload();
       const result = await api.quickExportNote({
         title: this.activeNote.title || "Sin título",
-        html: this.editor.getHTML(),
-        prosemirrorJson: this.editor.getJSON(),
+        html: payload.html,
+        prosemirrorJson: payload.prosemirrorJson,
         format,
       });
       showExportSuccessToast(result, "Exportación rápida");
@@ -3086,7 +4536,7 @@ export class NotesView {
   }
 
   private async saveAsExportActiveNote(format: ExportFormat): Promise<void> {
-    if (!this.activeNote || !this.editor || this.isExporting) return;
+    if (!this.activeNote || this.isExporting) return;
     await this.flushPendingSave();
     try {
       const defaultDir = await api.getExportDir();
@@ -3100,10 +4550,11 @@ export class NotesView {
       if (format === "pdf") {
         showStatusToast("Generando PDF...", "info");
       }
+      const payload = this.getActiveExportPayload();
       const result = await api.exportNoteToPath({
         title: this.activeNote.title || "Sin título",
-        html: this.editor.getHTML(),
-        prosemirrorJson: this.editor.getJSON(),
+        html: payload.html,
+        prosemirrorJson: payload.prosemirrorJson,
         format,
         targetPath,
       });

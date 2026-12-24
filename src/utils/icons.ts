@@ -1,5 +1,5 @@
 const svg = (body: string, size = 16) =>
-  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${size <= 14 ? "2.1" : "1.85"}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 
 export const icons = {
   // Navigation & App chrome
@@ -190,4 +190,45 @@ export const icons = {
     svg(`<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>`, s),
   fileText: (s = 15) =>
     svg(`<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>`, s),
+  lock: (s = 15) =>
+    svg(`<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`, s),
+  unlock: (s = 15) =>
+    svg(`<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>`, s),
+  terminal: (s = 15) =>
+    svg(`<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 10 10 12.5 7 15"/><line x1="12" y1="15" x2="17" y2="15"/>`, s),
+  wrapText: (s = 15) =>
+    svg(`<line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 0 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/>`, s),
+  pilcrow: (s = 15) =>
+    svg(`<path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/>`, s),
+  arrowUp: (s = 14) =>
+    svg(`<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>`, s),
+  arrowDown: (s = 14) =>
+    svg(`<line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/>`, s),
+  sortAsc: (s = 14) =>
+    svg(`<path d="m3 8 4-4 4 4"/><path d="M7 4v16"/><path d="M14 10h7"/><path d="M14 14h5"/><path d="M14 18h3"/>`, s),
+  clipboardPlain: (s = 14) =>
+    svg(`<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="13" y2="16"/>`, s),
+  switchMode: (s = 14) =>
+    svg(`<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>`, s),
+  messageSquare: (s = 15) =>
+    svg(`<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>`, s),
+  columns: (s = 15) =>
+    svg(`<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/>`, s),
+  info: (s = 15) =>
+    svg(`<circle cx="12" cy="12" r="9.5"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`, s),
+  pageBreak: (s = 15) =>
+    svg(`<path d="M4 7V4h16v3"/><path d="M4 17v3h16v-3"/><line x1="3" y1="12" x2="7" y2="12"/><line x1="10" y1="12" x2="14" y2="12"/><line x1="17" y1="12" x2="21" y2="12"/>`, s),
+  chevronRightSm: (s = 13) => svg(`<polyline points="9 18 15 12 9 6"/>`, s),
+  diff: (s = 15) =>
+    svg(`<path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/>`, s),
+  mergeCells: (s = 14) =>
+    svg(`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 12h8"/><polyline points="11 9 8 12 11 15"/><polyline points="13 9 16 12 13 15"/>`, s),
+  splitCell: (s = 14) =>
+    svg(`<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/>`, s),
+  shieldLock: (s = 15) =>
+    svg(`<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><rect x="9" y="11" width="6" height="5" rx="1"/><path d="M10.5 11V9.5a1.5 1.5 0 0 1 3 0V11"/>`, s),
+  paperclip: (s = 15) =>
+    svg(`<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>`, s),
+  filter: (s = 14) =>
+    svg(`<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>`, s),
 };

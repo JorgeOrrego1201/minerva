@@ -1,7 +1,14 @@
 import { api } from "../api";
-import { CATEGORY_PRESETS, type ExportFormat, type ExportResult, type Folder } from "../types";
+import {
+  CATEGORY_PRESETS,
+  type ExportFormat,
+  type ExportResult,
+  type Folder,
+  type NoteEditorMode,
+} from "../types";
 import { escapeHtml, formatBytes } from "./date";
 import { icons } from "./icons";
+import { PLAIN_LANGUAGES } from "../editor/plainEditor";
 
 export interface ConfirmDialogOptions {
   title: string;
@@ -83,11 +90,43 @@ export function confirmDialog(opts: ConfirmDialogOptions): Promise<boolean> {
 }
 
 export function folderDialog(
-  initial?: { name: string; color: string }
-): Promise<{ name: string; color: string } | null> {
+  initial?: { id?: string; name: string; color: string; parentId?: string | null },
+  allFolders: Folder[] = []
+): Promise<{ name: string; color: string; parentId: string | null } | null> {
   return new Promise((resolve) => {
-    const isEdit = Boolean(initial);
+    const isEdit = Boolean(initial?.name);
     let selectedColor = initial?.color || CATEGORY_PRESETS[0].color;
+    const selectedParent = initial?.parentId ?? "";
+
+    // Compute depth and disallow self/descendants or depth >= 2 as parent (max 3 levels total)
+    const byId = new Map(allFolders.map((f) => [f.id, f]));
+    const getDepth = (id: string): number => {
+      let d = 0;
+      let cur = byId.get(id);
+      const seen = new Set<string>();
+      while (cur?.parentId && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        d += 1;
+        cur = byId.get(cur.parentId);
+      }
+      return d;
+    };
+    const isDescendantOf = (candidateId: string, ancestorId: string): boolean => {
+      let cur = byId.get(candidateId);
+      const seen = new Set<string>();
+      while (cur?.parentId && !seen.has(cur.id)) {
+        if (cur.parentId === ancestorId) return true;
+        seen.add(cur.id);
+        cur = byId.get(cur.parentId);
+      }
+      return false;
+    };
+
+    const validParents = allFolders.filter((f) => {
+      if (initial?.id && (f.id === initial.id || isDescendantOf(f.id, initial.id))) return false;
+      return getDepth(f.id) < 2;
+    });
+
     const overlay = document.createElement("div");
     overlay.className = "modal-overlay";
     overlay.innerHTML = `
@@ -101,6 +140,22 @@ export function folderDialog(
             <label for="fd-name">Nombre de la carpeta</label>
             <input id="fd-name" type="text" required maxlength="48" value="${escapeHtml(initial?.name ?? "")}" placeholder="Ej. Proyectos, Universidad, Compras..." />
           </div>
+          ${
+            validParents.length > 0
+              ? `<div class="form-field">
+                  <label for="fd-parent">Carpeta padre (opcional · subcarpeta)</label>
+                  <select id="fd-parent">
+                    <option value="">Ninguna (carpeta principal)</option>
+                    ${validParents
+                      .map((f) => {
+                        const prefix = getDepth(f.id) > 0 ? "↳ " : "";
+                        return `<option value="${f.id}" ${selectedParent === f.id ? "selected" : ""}>${prefix}${escapeHtml(f.name)}</option>`;
+                      })
+                      .join("")}
+                  </select>
+                </div>`
+              : ""
+          }
           <div class="form-field">
             <label>Color identificador</label>
             <div class="category-swatches">
@@ -124,7 +179,7 @@ export function folderDialog(
       </div>
     `;
 
-    const cleanup = (val: { name: string; color: string } | null) => {
+    const cleanup = (val: { name: string; color: string; parentId: string | null } | null) => {
       document.removeEventListener("keydown", onKey);
       overlay.remove();
       resolve(val);
@@ -153,7 +208,9 @@ export function folderDialog(
       e.preventDefault();
       const name = input.value.trim();
       if (!name) return;
-      cleanup({ name, color: selectedColor });
+      const parentId =
+        overlay.querySelector<HTMLSelectElement>("#fd-parent")?.value || null;
+      cleanup({ name, color: selectedColor, parentId });
     });
 
     document.addEventListener("keydown", onKey);
@@ -470,6 +527,126 @@ export function batchExportDialog(
   });
 }
 
+export interface NewNoteStyleChoice {
+  mode: NoteEditorMode;
+  plainLanguage: string;
+  remember: boolean;
+}
+
+export function newNoteStyleDialog(): Promise<NewNoteStyleChoice | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal-card modal-card-md" role="dialog" aria-modal="true" aria-label="Elegir estilo de nueva nota">
+        <div class="modal-header">
+          <div class="modal-title-inline">
+            ${icons.notes(16)}
+            <h3>¿Cómo quieres crear esta nota en blanco?</h3>
+          </div>
+          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar (Esc)">${icons.close(15)}</button>
+        </div>
+        <div class="modal-body">
+          <div class="note-style-cards">
+            <div class="note-style-card" data-pick-mode="plain" tabindex="0" role="button">
+              <div class="nsc-head">
+                <span class="nsc-icon nsc-icon-plain">${icons.terminal(20)}</span>
+                <kbd class="palette-kbd">1</kbd>
+              </div>
+              <h4>Estilo Básico · Texto y Código</h4>
+              <p>Ligero y directo, al estilo <strong>Notepad++</strong>: números de línea, resaltado de sintaxis, indentación con Tab, ajuste de línea y operaciones de líneas.</p>
+              <div class="nsc-lang-row" data-stop-pick>
+                <label for="nsc-plain-lang">Sintaxis inicial:</label>
+                <select id="nsc-plain-lang" class="select-compact-xs">
+                  ${PLAIN_LANGUAGES.map(
+                    (l) => `<option value="${l.value}">${escapeHtml(l.label)}</option>`
+                  ).join("")}
+                </select>
+              </div>
+              <span class="nsc-cta">Crear nota básica →</span>
+            </div>
+
+            <div class="note-style-card" data-pick-mode="rich" tabindex="0" role="button">
+              <div class="nsc-head">
+                <span class="nsc-icon nsc-icon-rich">${icons.notes(20)}</span>
+                <kbd class="palette-kbd">2</kbd>
+              </div>
+              <h4>Estilo Completo · Documento</h4>
+              <p>Edición enriquecida al estilo <strong>MS Word / Google Docs</strong>: tipografía, encabezados, tablas, imágenes, listas de tareas, esquema y menú <code>/</code>.</p>
+              <div class="nsc-badges">
+                <span>Tipografía</span><span>Tablas</span><span>Imágenes</span><span>Checklists</span>
+              </div>
+              <span class="nsc-cta">Crear documento completo →</span>
+            </div>
+          </div>
+
+          <label class="checkbox-inline nsc-remember-row">
+            <input type="checkbox" id="nsc-remember" />
+            <span>Usar siempre mi elección al crear notas en blanco (puedes cambiarlo luego en Preferencias)</span>
+          </label>
+        </div>
+      </div>
+    `;
+
+    const langSelect = overlay.querySelector<HTMLSelectElement>("#nsc-plain-lang")!;
+    const rememberCheck = overlay.querySelector<HTMLInputElement>("#nsc-remember")!;
+
+    const cleanup = (val: NewNoteStyleChoice | null) => {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+      resolve(val);
+    };
+
+    const pick = (mode: NoteEditorMode) => {
+      cleanup({
+        mode,
+        plainLanguage: langSelect.value || "plaintext",
+        remember: rememberCheck.checked,
+      });
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cleanup(null);
+        return;
+      }
+      if (document.activeElement === langSelect) return;
+      if (e.key === "1") {
+        e.preventDefault();
+        pick("plain");
+      } else if (e.key === "2") {
+        e.preventDefault();
+        pick("rich");
+      }
+    };
+
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) cleanup(null);
+    });
+    overlay.querySelectorAll("[data-cancel]").forEach((el) => {
+      el.addEventListener("click", () => cleanup(null));
+    });
+    overlay.querySelectorAll<HTMLElement>("[data-stop-pick]").forEach((el) => {
+      el.addEventListener("click", (e) => e.stopPropagation());
+    });
+    overlay.querySelectorAll<HTMLElement>("[data-pick-mode]").forEach((card) => {
+      const mode = card.dataset.pickMode as NoteEditorMode;
+      card.addEventListener("click", () => pick(mode));
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          pick(mode);
+        }
+      });
+    });
+
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(overlay);
+    overlay.querySelector<HTMLElement>('[data-pick-mode="rich"]')?.focus();
+  });
+}
+
 export function openShortcutsHelpModal(): void {
   const existing = document.querySelector("#minerva-help-overlay");
   if (existing) {
@@ -506,8 +683,13 @@ export function openShortcutsHelpModal(): void {
           <h4>Editor de notas y productividad</h4>
           <div class="help-shortcuts-grid">
             <span>Guardar y crear instantánea de versión</span><kbd class="palette-kbd">Ctrl + S</kbd>
-            <span>Buscar y reemplazar en la nota</span><kbd class="palette-kbd">Ctrl + F</kbd>
-            <span>Copiar y aplicar formato (Brocha)</span><span><kbd class="palette-kbd">Ctrl+Shift+C</kbd> / <kbd class="palette-kbd">V</kbd></span>
+            <span>Buscar y reemplazar (Aa, palabra, Regex)</span><kbd class="palette-kbd">Ctrl + F</kbd>
+            <span>Buscar en todas las notas (FTS5 con contexto)</span><kbd class="palette-kbd">Ctrl + Shift + F</kbd>
+            <span>Cambiar entre pestañas de notas abiertas</span><kbd class="palette-kbd">Ctrl + Tab</kbd>
+            <span>Pegar sin formato (solo texto)</span><kbd class="palette-kbd">Ctrl + Shift + V</kbd>
+            <span>Copiar y aplicar formato (Brocha)</span><span><kbd class="palette-kbd">Ctrl+Alt+C</kbd> / <kbd class="palette-kbd">V</kbd></span>
+            <span>Mover línea / bloque arriba o abajo</span><span><kbd class="palette-kbd">Alt + ↑</kbd> / <kbd class="palette-kbd">↓</kbd></span>
+            <span>Duplicar línea o selección</span><kbd class="palette-kbd">Ctrl + D</kbd>
             <span>Mostrar u ocultar Esquema del documento</span><kbd class="palette-kbd">Ctrl + Shift + O</kbd>
             <span>Abrir Historial de versiones</span><kbd class="palette-kbd">Ctrl + Shift + H</kbd>
             <span>Zoom del documento (acercar / alejar / 100%)</span><span><kbd class="palette-kbd">Ctrl + +</kbd> / <kbd class="palette-kbd">−</kbd> / <kbd class="palette-kbd">0</kbd></span>

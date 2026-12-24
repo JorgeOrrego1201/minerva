@@ -21,6 +21,7 @@ class MinervaApp {
     spellcheckEnabled: true,
     editorZoom: 100,
     editorWidthMode: "standard",
+    defaultNewNoteMode: "ask",
   };
 
   private notesView!: NotesView;
@@ -52,6 +53,11 @@ class MinervaApp {
           prefillDescription: `Origen: nota "${noteTitle}"`,
           linkedNoteId: noteId,
         });
+      },
+      onGetEvents: () => this.calendarView?.getAllEvents() ?? [],
+      onOpenEvent: (eventId) => {
+        this.switchTab("calendar");
+        this.calendarView.openEventById(eventId);
       },
       onEditorPrefsChanged: (patch) => {
         this.settings = { ...this.settings, ...patch };
@@ -272,6 +278,10 @@ class MinervaApp {
       } else if (low === "s" && this.activeTab === "notes") {
         e.preventDefault();
         void this.notesView.forceSaveWithSnapshot();
+      } else if (e.shiftKey && low === "f") {
+        e.preventDefault();
+        this.switchTab("notes");
+        this.notesView.openGlobalSearch();
       } else if (e.shiftKey && low === "o" && this.activeTab === "notes") {
         e.preventDefault();
         this.notesView.toggleOutline();
@@ -466,6 +476,18 @@ class MinervaApp {
             </select>
           </div>
 
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Estilo al crear una nota en blanco</div>
+              <div class="setting-desc">Elige si preguntar siempre entre Estilo Básico (Notepad++) y Completo (Word/Docs)</div>
+            </div>
+            <select id="set-default-note-mode" class="select-compact">
+              <option value="ask" ${this.settings.defaultNewNoteMode === "ask" ? "selected" : ""}>Preguntar siempre</option>
+              <option value="rich" ${this.settings.defaultNewNoteMode === "rich" ? "selected" : ""}>Estilo Completo</option>
+              <option value="plain" ${this.settings.defaultNewNoteMode === "plain" ? "selected" : ""}>Estilo Básico</option>
+            </select>
+          </div>
+
           <label class="setting-row clickable">
             <div>
               <div class="setting-title">Corrector ortográfico en español</div>
@@ -527,7 +549,8 @@ class MinervaApp {
               <code class="db-path-code" title="${escapeHtml(dataInfo.dbPath)}">${escapeHtml(dataInfo.dbPath)}</code>
             </div>
             <div class="backup-actions">
-              <button class="btn btn-sm btn-ghost" id="btn-backup-db">Copia de seguridad completa (.db)</button>
+              <button class="btn btn-sm btn-ghost" id="btn-backup-zip">Respaldo completo + adjuntos (.zip)</button>
+              <button class="btn btn-sm btn-ghost" id="btn-backup-db">Solo base de datos (.db)</button>
               <button class="btn btn-sm btn-ghost" id="btn-backup-json">Exportar datos (.json)</button>
               <button class="btn btn-sm btn-ghost" id="btn-open-data-dir">Abrir carpeta de datos</button>
             </div>
@@ -599,6 +622,16 @@ class MinervaApp {
       }
     });
 
+    this.settingsOverlay.querySelector("#btn-backup-zip")!.addEventListener("click", async () => {
+      try {
+        const path = await api.createFullBackupZip();
+        showStatusToast("Respaldo completo (.zip con adjuntos) guardado en backups/", "success");
+        console.info("Full ZIP backup created:", path);
+      } catch (err) {
+        showStatusToast(`Error creando respaldo completo: ${err}`, "error");
+      }
+    });
+
     this.settingsOverlay.querySelector("#btn-backup-db")!.addEventListener("click", async () => {
       try {
         const path = await api.createSqliteBackup();
@@ -638,6 +671,9 @@ class MinervaApp {
     this.settingsOverlay.querySelector("#set-save")!.addEventListener("click", async () => {
       const theme = this.settingsOverlay.querySelector<HTMLSelectElement>("#set-theme")!
         .value as "light" | "dark";
+      const defaultNewNoteMode = this.settingsOverlay.querySelector<HTMLSelectElement>(
+        "#set-default-note-mode"
+      )!.value as "ask" | "rich" | "plain";
       const spellcheckEnabled =
         this.settingsOverlay.querySelector<HTMLInputElement>("#set-spellcheck")!.checked;
       const autostartWanted =
@@ -654,6 +690,7 @@ class MinervaApp {
         soundEnabled,
         exportDir: pendingExportDir,
         spellcheckEnabled,
+        defaultNewNoteMode,
       });
       this.applyTheme(theme);
       this.notesView.applyEditorSettings(this.settings);
