@@ -128,6 +128,9 @@ pub fn run() {
                 }
             };
             backup::remove_temporary_files(&data_dir);
+            if let Err(err) = db.finish_plaintext_cleanup() {
+                eprintln!("Advertencia: {err}");
+            }
             let was_restored = restore_outcome.is_some();
             app.manage(AppState {
                 db: db.clone(),
@@ -225,6 +228,9 @@ pub fn run() {
             commands::set_comment_resolved,
             commands::delete_note_comment,
             commands::encrypt_note,
+            commands::finish_plaintext_cleanup,
+            commands::save_encrypted_comments,
+            commands::duplicate_encrypted_note,
             commands::decrypt_note_view,
             commands::update_encrypted_note,
             commands::remove_note_encryption,

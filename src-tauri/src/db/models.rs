@@ -309,11 +309,15 @@ pub struct AttachmentInfo {
     pub created_at: String,
 }
 
+/// What an encrypted note keeps secret. This is also the format inside its ciphertext, so new
+/// fields need `default` to open notes encrypted by earlier versions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecryptedNoteContent {
     pub html: String,
     pub plain: String,
+    #[serde(default)]
+    pub comments: Vec<NoteComment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -34,6 +34,8 @@ En modo `plain` la fuente es `contentPlain`, y `contentHtml` es un `<pre><code>`
 - **Permiso para editar:** comprueba `isActiveNoteEditable()`. Cubre papelera, solo lectura y cifrado sin desbloquear; mirar solo `deletedAt` no basta.
 - **Tras cambiar datos:** `refreshNotes()` actualiza listas, etiquetas, pestañas y enlaces entrantes.
 
+Para cambiar el documento entero usa `loadEditorContent`, no `setContent`: así `Ctrl+Z` no recupera la nota anterior. Lo que muestre texto de la nota (esquema, comentarios, contadores) debe vaciarse en `clearLockedNote`.
+
 Con una nota cifrada sin desbloquear, el editor está **vacío a propósito**. Leer `editor.getHTML()` en ese estado da una nota en blanco; no lo guardes ni lo exportes. Y copiar el contenido de una desbloqueada a otra nota lo deja en claro.
 
 `contentPlain` alimenta la búsqueda, las etiquetas y las estadísticas. Se obtiene con `getText`, así que un nodo atómico sin `renderText` no aparece ahí.

@@ -146,7 +146,8 @@ npm run tauri -- build --bundles nsis
 7. **Exportación directa a PDF en Windows:**
    - `export::export_pdf_direct` usa `ICoreWebView2_7::PrintToPdf` desde una ventana WebView2 oculta temporal (`webview2-com` 0.39 + `windows-core` 0.62, alineados con `wry`).
 8. **Notas cifradas:**
-   - `content_html` guarda el texto cifrado y `content_plain` queda vacío. No se indexan en `notes_fts`, no admiten snapshots y se guardan con `update_encrypted_note`; `update_note` las rechaza.
+   - `content_html` guarda el texto cifrado, con los comentarios dentro, y `content_plain` queda vacío. No se indexan en `notes_fts`, no admiten snapshots y se guardan con `update_encrypted_note`; `update_note` las rechaza.
+   - Si una operación borra texto por cifrado, debe terminar con `finish_plaintext_cleanup`: borrar la fila no lo elimina del archivo.
 9. **Adjuntos (`<app_data_dir>/attachments/<sha256>`):**
    - El HTML los referencia como `http://minerva-asset.localhost/<sha256>`. `cleanup_orphan_attachments` borra los que no tienen fila en `note_attachments` ni aparecen en una plantilla.
    - Todo método nuevo que escriba el `content_html` de una nota debe llamar a `link_html_attachments_locked`, o sus imágenes pueden perderse al purgar otra nota.

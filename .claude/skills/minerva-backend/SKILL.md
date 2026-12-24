@@ -61,8 +61,12 @@ El estado puramente visual (anchos de panel, pestañas abiertas) va en `localSto
 **Notas cifradas** (Argon2id + AES-256-GCM en `crypto.rs`):
 - `content_html` contiene el criptograma en Base64 y `content_plain` queda vacío. Nunca trates ese `content_html` como HTML.
 - `update_note` las rechaza; se guardan con `update_encrypted_note`, que genera salt y nonce nuevos cada vez.
-- Al cifrar se borran sus snapshots y su entrada FTS. Una función nueva que copie contenido (caché, índice, historial, exportación) debe excluirlas.
-- El título, los comentarios previos y los adjuntos **no** se cifran. No prometas lo contrario en la UI.
+- El texto cifrado contiene un `DecryptedNoteContent`: HTML, texto y comentarios. Un campo nuevo necesita `#[serde(default)]` para abrir las notas ya cifradas.
+- Los comentarios se cambian con `save_encrypted_comments`; `create_note_comment` rechaza notas cifradas. Los que dejó en claro v2.1 pasan al contenido cifrado al desbloquear la nota.
+- Al cifrar se borran sus snapshots, comentarios y entrada FTS. Una función nueva que copie contenido (caché, índice, historial, exportación) debe excluirlas o pedir la contraseña.
+- Borrar una fila no borra su texto del archivo. Todo lo que elimine texto por cifrado llama a `mark_cleanup_pending_locked` en su transacción y después a `finish_plaintext_cleanup` (compacta FTS, `VACUUM` y vacía el WAL). Lo pendiente se reintenta al arrancar.
+- Duplicar usa `duplicate_encrypted_note`, que copia el texto cifrado tal cual.
+- El título y los adjuntos **no** se cifran (ver `SECURITY.md`). No prometas lo contrario en la UI.
 - La contraseña no se guarda ni se registra; solo vive en memoria en `NotesView.unlockedPasswords`.
 
 **Adjuntos.** El archivo está en `<datos>/attachments/<sha256>` y se comparte entre notas. El HTML lo referencia como `http://minerva-asset.localhost/<sha256>`.

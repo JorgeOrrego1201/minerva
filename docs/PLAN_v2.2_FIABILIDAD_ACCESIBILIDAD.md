@@ -145,12 +145,12 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ## 7. Fase 4 — Cifrado sin restos legibles
 
-- [ ] **4.1** Activar `PRAGMA secure_delete = ON` y configurar el borrado seguro de FTS5 si la versión incluida lo admite.
-- [ ] **4.2** Tras cifrar, compactar el índice, vaciar el WAL con `wal_checkpoint(TRUNCATE)` y ejecutar `VACUUM`. Informar del progreso si tarda. Si la limpieza falla, avisar sin deshacer el cifrado.
-- [ ] **4.3** Guardar cita y texto de los comentarios dentro del contenido cifrado. Migrarlos al desbloquear cada nota, porque antes no se dispone de la contraseña.
-- [ ] **4.4** Ejecutar una limpieza única en bases que ya tengan notas cifradas.
-- [ ] **4.5** Advertir antes de cifrar que los respaldos anteriores conservan el texto y que título y adjuntos quedan sin cifrar.
-- [ ] **4.6** Aplicar D5, pedir confirmación de la contraseña y documentar los límites en `SECURITY.md`. En un SSD no se puede garantizar la eliminación física de datos antiguos.
+- [x] **4.1** Activar `PRAGMA secure_delete = ON` y configurar el borrado seguro de FTS5 si la versión incluida lo admite.
+- [x] **4.2** Tras cifrar, compactar el índice, vaciar el WAL con `wal_checkpoint(TRUNCATE)` y ejecutar `VACUUM`. Informar del progreso si tarda. Si la limpieza falla, avisar sin deshacer el cifrado.
+- [x] **4.3** Guardar cita y texto de los comentarios dentro del contenido cifrado. Migrarlos al desbloquear cada nota, porque antes no se dispone de la contraseña.
+- [x] **4.4** Ejecutar una limpieza única en bases que ya tengan notas cifradas.
+- [x] **4.5** Advertir antes de cifrar que los respaldos anteriores conservan el texto y que título y adjuntos quedan sin cifrar.
+- [x] **4.6** Aplicar D5, pedir confirmación de la contraseña y documentar los límites en `SECURITY.md`. En un SSD no se puede garantizar la eliminación física de datos antiguos.
 
 **Aceptación:** tras cifrar y cerrar la app, un texto de prueba no aparece en `.db`, `-wal` ni `-shm`, tampoco si procedía de un comentario o del historial.
 

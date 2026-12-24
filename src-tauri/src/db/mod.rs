@@ -23,7 +23,13 @@ use self::models::{
 pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
 /// Schema version stored in `PRAGMA user_version`. Databases up to v2.1 have 0.
 /// To change the schema, raise it and add a step in `run_migrations`.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+
+/// Minimum for new encryptions. Notes encrypted with a shorter one still open.
+const MIN_PASSWORD_CHARS: usize = 10;
+
+/// Setting present while the files may keep readable text of an encrypted note.
+const CLEANUP_PENDING_KEY: &str = "plaintext_cleanup_pending";
 
 /// Local hour (09:00) used as the base reminder time for all-day events.
 pub const ALL_DAY_ALERT_HOUR: u32 = 9;
@@ -208,7 +214,7 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
 
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")
             .map_err(|e| format!("Error configurando SQLite: {e}"))?;
 
         if version < SCHEMA_VERSION {
@@ -248,6 +254,23 @@ impl Database {
         }
         if from < 2 {
             Self::migrate_to_v2(conn)?;
+        }
+        if from < 3 {
+            Self::migrate_to_v3(conn)?;
+        }
+        Ok(())
+    }
+
+    /// Makes the search index erase deleted words, and schedules a cleanup for the notes encrypted
+    /// before that.
+    fn migrate_to_v3(conn: &Connection) -> Result<(), String> {
+        conn.execute("INSERT INTO notes_fts (notes_fts, rank) VALUES ('secure-delete', 1)", [])
+            .map_err(|e| format!("Error configurando el índice de búsqueda: {e}"))?;
+        let has_encrypted: bool = conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM notes WHERE is_encrypted = 1)", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if has_encrypted {
+            mark_cleanup_pending_locked(conn)?;
         }
         Ok(())
     }
@@ -1090,123 +1113,111 @@ impl Database {
 
     // ==================== NOTE ENCRYPTION (ARGON2ID + AES-256-GCM) ====================
 
+    /// After this, call `finish_plaintext_cleanup` to erase the readable text left in the files.
     pub fn encrypt_note(&self, id: &str, password: &str) -> Result<Note, String> {
-        if password.len() < 4 {
-            return Err("Usa una contraseña de al menos 4 caracteres".into());
+        if password.chars().count() < MIN_PASSWORD_CHARS {
+            return Err(format!(
+                "Usa una contraseña de al menos {MIN_PASSWORD_CHARS} caracteres"
+            ));
         }
         let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
         let conn = begin(&mut guard)?;
-        let note = conn
-            .query_row(
-                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
-                params![id],
-                map_note,
-            )
-            .optional()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "La nota no existe".to_string())?;
-
+        let note = note_by_id_locked(&conn, id)?.ok_or("La nota no existe")?;
         if note.is_encrypted {
             return Err("Esta nota ya está cifrada".into());
         }
 
-        let payload = crypto::encrypt_note_content(password, &note.content_html, &note.content_plain)?;
-        let now = now_local_str();
-
+        let content = DecryptedNoteContent {
+            html: note.content_html,
+            plain: note.content_plain,
+            comments: comments_locked(&conn, id)?,
+        };
+        write_encrypted_locked(&conn, id, password, &content)?;
         conn.execute(
-            "UPDATE notes SET
-                content_html = ?1,
-                content_plain = '',
-                is_encrypted = 1,
-                crypto_salt = ?2,
-                crypto_nonce = ?3,
-                updated_at = ?4
-             WHERE id = ?5",
-            params![
-                payload.ciphertext_b64,
-                payload.salt_b64,
-                payload.nonce_b64,
-                now,
-                id
-            ],
+            "UPDATE notes SET is_encrypted = 1, updated_at = ?1 WHERE id = ?2",
+            params![now_local_str(), id],
         )
         .map_err(|e| e.to_string())?;
 
-        // Remove encrypted note from FTS5 index & plaintext snapshots for privacy
+        // Nothing readable may stay in the index, the history or the comments
         conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM note_snapshots WHERE note_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        remove_loose_comments_locked(&conn, id)?;
+        mark_cleanup_pending_locked(&conn)?;
 
-        let note = conn
-            .query_row(
-            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
-            params![id],
-            map_note,
-        )
-        .map_err(|e| e.to_string())?;
+        let note = note_by_id_locked(&conn, id)?.ok_or("La nota no existe")?;
         commit(conn)?;
         Ok(note)
     }
 
+    /// Rewrites the files without the text deleted when encrypting. Does nothing if there is none
+    /// pending; if it fails, it stays pending for the next start.
+    pub fn finish_plaintext_cleanup(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let pending: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
+                params![CLEANUP_PENDING_KEY],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !pending {
+            return Ok(());
+        }
+        conn.execute_batch("INSERT INTO notes_fts (notes_fts) VALUES ('optimize'); VACUUM;")
+            .map_err(|e| format!("No se pudieron limpiar los restos de texto: {e}"))?;
+        // The rewritten database is still in the -wal, after the old pages
+        let busy: bool = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .map_err(|e| format!("No se pudieron limpiar los restos de texto: {e}"))?;
+        if busy {
+            return Err("No se pudieron limpiar los restos de texto: otro programa usa la base de datos".into());
+        }
+        conn.execute("DELETE FROM settings WHERE key = ?1", params![CLEANUP_PENDING_KEY])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Also moves the comments that versions up to v2.1 left readable into the encrypted content:
+    /// this is the first moment the password is known.
     pub fn decrypt_note_view(
         &self,
         id: &str,
         password: &str,
     ) -> Result<DecryptedNoteContent, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let row: Option<(String, i64, Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT content_html, is_encrypted, crypto_salt, crypto_nonce FROM notes WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-
-        let Some((ciphertext, is_enc, salt_opt, nonce_opt)) = row else {
-            return Err("La nota no existe".into());
-        };
-        if is_enc == 0 {
-            return Err("Esta nota no está cifrada".into());
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let (content, had_loose_comments) = read_encrypted_locked(&guard, id, password)?;
+        if had_loose_comments {
+            let moved = begin(&mut guard).and_then(|conn| {
+                write_encrypted_locked(&conn, id, password, &content)?;
+                remove_loose_comments_locked(&conn, id)?;
+                commit(conn)
+            });
+            drop(guard);
+            // Failing here must not prevent reading the note: it is tried again next time
+            if let Err(err) = moved.and_then(|()| self.finish_plaintext_cleanup()) {
+                eprintln!("Advertencia: no se pudieron cifrar los comentarios: {err}");
+            }
         }
-        let salt = salt_opt.ok_or_else(|| "Falta salt de cifrado".to_string())?;
-        let nonce = nonce_opt.ok_or_else(|| "Falta nonce de cifrado".to_string())?;
-
-        let (html, plain) = crypto::decrypt_note_content(password, &salt, &nonce, &ciphertext)?;
-        Ok(DecryptedNoteContent { html, plain })
+        Ok(content)
     }
 
     pub fn update_encrypted_note(&self, input: UpdateEncryptedNoteInput) -> Result<Note, String> {
         let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
         let conn = begin(&mut guard)?;
-        let row: Option<(String, i64, Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT content_html, is_encrypted, crypto_salt, crypto_nonce FROM notes WHERE id = ?1",
-                params![input.id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-
-        let Some((existing_ct, is_enc, existing_salt, existing_nonce)) = row else {
-            return Err("La nota no existe".into());
+        // The comments are not part of this save: they stay as they were stored
+        let (stored, had_loose_comments) = read_encrypted_locked(&conn, &input.id, &input.password)?;
+        let content = DecryptedNoteContent {
+            html: input.content_html,
+            plain: input.content_plain,
+            comments: stored.comments,
         };
-        if is_enc == 0 {
-            return Err("La nota no está cifrada".into());
+        write_encrypted_locked(&conn, &input.id, &input.password, &content)?;
+        if had_loose_comments {
+            remove_loose_comments_locked(&conn, &input.id)?;
         }
-        let _ = crypto::decrypt_note_content(
-            &input.password,
-            &existing_salt.unwrap_or_default(),
-            &existing_nonce.unwrap_or_default(),
-            &existing_ct,
-        )?;
-
-        let payload = crypto::encrypt_note_content(
-            &input.password,
-            &input.content_html,
-            &input.content_plain,
-        )?;
         let now = now_local_str();
         let mode_opt = input.editor_mode.as_deref().map(|m| {
             if m == "plain" {
@@ -1226,24 +1237,17 @@ impl Database {
             "UPDATE notes SET
                 folder_id = ?1,
                 title = ?2,
-                content_html = ?3,
-                content_plain = '',
-                is_pinned = ?4,
-                editor_mode = COALESCE(?5, editor_mode),
-                plain_language = COALESCE(?6, plain_language),
-                crypto_salt = ?7,
-                crypto_nonce = ?8,
-                updated_at = ?9
-             WHERE id = ?10",
+                is_pinned = ?3,
+                editor_mode = COALESCE(?4, editor_mode),
+                plain_language = COALESCE(?5, plain_language),
+                updated_at = ?6
+             WHERE id = ?7",
             params![
                 input.folder_id,
                 input.title,
-                payload.ciphertext_b64,
                 if input.is_pinned { 1 } else { 0 },
                 mode_opt,
                 lang_opt,
-                payload.salt_b64,
-                payload.nonce_b64,
                 now,
                 input.id
             ],
@@ -1253,7 +1257,7 @@ impl Database {
         conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![input.id])
             .map_err(|e| e.to_string())?;
 
-        link_html_attachments_locked(&conn, &input.id, &input.content_html)?;
+        link_html_attachments_locked(&conn, &input.id, &content.html)?;
 
         let note = conn
             .query_row(
@@ -1266,11 +1270,81 @@ impl Database {
         Ok(note)
     }
 
-    pub fn remove_note_encryption(&self, id: &str, password: &str) -> Result<Note, String> {
-        let dec = self.decrypt_note_view(id, password)?;
-        let now = now_local_str();
+    /// Replaces the comments of an encrypted note. The rest of its content doesn't change.
+    pub fn save_encrypted_comments(
+        &self,
+        id: &str,
+        password: &str,
+        comments: Vec<NoteComment>,
+    ) -> Result<(), String> {
+        if comments.iter().any(|c| c.body.trim().is_empty()) {
+            return Err("El comentario no puede estar vacío".into());
+        }
         let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
         let conn = begin(&mut guard)?;
+        let (mut content, had_loose_comments) = read_encrypted_locked(&conn, id, password)?;
+        content.comments = comments;
+        write_encrypted_locked(&conn, id, password, &content)?;
+        if had_loose_comments {
+            remove_loose_comments_locked(&conn, id)?;
+        }
+        commit(conn)
+    }
+
+    /// Copies an encrypted note as it is, so its text never becomes readable. The copy opens with
+    /// the same password.
+    pub fn duplicate_encrypted_note(&self, id: &str) -> Result<Note, String> {
+        let now = now_local_str();
+        let copy_id = Uuid::new_v4().to_string();
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
+        let copied = conn
+            .execute(
+                "INSERT INTO notes (id, folder_id, title, content_html, content_plain, is_pinned,
+                                    editor_mode, plain_language, is_locked, is_encrypted,
+                                    crypto_salt, crypto_nonce, created_at, updated_at)
+                 SELECT ?1, folder_id, title || ' (copia)', content_html, '', 0,
+                        editor_mode, plain_language, 0, 1, crypto_salt, crypto_nonce, ?2, ?2
+                 FROM notes WHERE id = ?3 AND is_encrypted = 1",
+                params![copy_id, now, id],
+            )
+            .map_err(|e| e.to_string())?;
+        if copied == 0 {
+            return Err("La nota cifrada no existe".into());
+        }
+        conn.execute(
+            "INSERT INTO note_attachments (note_id, hash_sha256, created_at)
+             SELECT ?1, hash_sha256, ?2 FROM note_attachments WHERE note_id = ?3",
+            params![copy_id, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        let note = note_by_id_locked(&conn, &copy_id)?.ok_or("La nota no existe")?;
+        commit(conn)?;
+        Ok(note)
+    }
+
+    pub fn remove_note_encryption(&self, id: &str, password: &str) -> Result<Note, String> {
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = begin(&mut guard)?;
+        let (mut content, _) = read_encrypted_locked(&conn, id, password)?;
+        conn.execute("DELETE FROM note_comments WHERE note_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        for comment in &mut content.comments {
+            let taken: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM note_comments WHERE id = ?1)",
+                    params![comment.id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if taken {
+                // A duplicated note shares the ids of its comments with the original
+                let new_id = Uuid::new_v4().to_string();
+                content.html = content.html.replace(&comment.id, &new_id);
+                comment.id = new_id;
+            }
+            insert_comment_locked(&conn, comment)?;
+        }
 
         conn.execute(
             "UPDATE notes SET
@@ -1281,20 +1355,12 @@ impl Database {
                 crypto_nonce = NULL,
                 updated_at = ?3
              WHERE id = ?4",
-            params![dec.html, dec.plain, now, id],
+            params![content.html, content.plain, now_local_str(), id],
         )
         .map_err(|e| e.to_string())?;
+        link_html_attachments_locked(&conn, id, &content.html)?;
 
-        link_html_attachments_locked(&conn, id, &dec.html)?;
-
-        let note = conn
-            .query_row(
-                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
-                params![id],
-                map_note,
-            )
-            .map_err(|e| e.to_string())?;
-
+        let note = note_by_id_locked(&conn, id)?.ok_or("La nota no existe")?;
         if note.deleted_at.is_none() {
             conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
                 .map_err(|e| e.to_string())?;
@@ -1304,7 +1370,6 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
-
         commit(conn)?;
         Ok(note)
     }
@@ -1763,20 +1828,7 @@ impl Database {
 
     pub fn list_note_comments(&self, note_id: &str) -> Result<Vec<NoteComment>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, note_id, anchor_id, quote, body, resolved, created_at, updated_at
-                 FROM note_comments
-                 WHERE note_id = ?1
-                 ORDER BY resolved ASC, created_at ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![note_id], map_comment)
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(rows)
+        comments_locked(&conn, note_id)
     }
 
     pub fn create_note_comment(&self, input: CreateCommentInput) -> Result<NoteComment, String> {
@@ -1796,20 +1848,10 @@ impl Database {
             updated_at: now,
         };
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO note_comments (id, note_id, anchor_id, quote, body, resolved, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
-            params![
-                comment.id,
-                comment.note_id,
-                comment.anchor_id,
-                comment.quote,
-                comment.body,
-                comment.created_at,
-                comment.updated_at
-            ],
-        )
-        .map_err(|e| e.to_string())?;
+        if note_by_id_locked(&conn, &comment.note_id)?.is_some_and(|n| n.is_encrypted) {
+            return Err("Los comentarios de una nota cifrada se guardan con su contraseña".into());
+        }
+        insert_comment_locked(&conn, &comment)?;
         Ok(comment)
     }
 
@@ -2837,6 +2879,116 @@ fn build_fts_query(raw: &str) -> String {
     }
 }
 
+fn note_by_id_locked(conn: &Connection, id: &str) -> Result<Option<Note>, String> {
+    conn.query_row(
+        "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+        params![id],
+        map_note,
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+/// Decrypts a note, adding any comment still stored in `note_comments`. Returns whether there
+/// were any.
+fn read_encrypted_locked(
+    conn: &Connection,
+    id: &str,
+    password: &str,
+) -> Result<(DecryptedNoteContent, bool), String> {
+    let row: Option<(String, bool, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT content_html, is_encrypted, crypto_salt, crypto_nonce FROM notes WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (ciphertext, is_encrypted, salt, nonce) = row.ok_or("La nota no existe")?;
+    if !is_encrypted {
+        return Err("Esta nota no está cifrada".into());
+    }
+    let salt = salt.ok_or("Falta salt de cifrado")?;
+    let nonce = nonce.ok_or("Falta nonce de cifrado")?;
+    let mut content = crypto::decrypt_note_content(password, &salt, &nonce, &ciphertext)?;
+
+    let loose = comments_locked(conn, id)?;
+    let had_loose_comments = !loose.is_empty();
+    content.comments.extend(loose);
+    for comment in &mut content.comments {
+        comment.note_id = id.to_string();
+    }
+    Ok((content, had_loose_comments))
+}
+
+fn write_encrypted_locked(
+    conn: &Connection,
+    id: &str,
+    password: &str,
+    content: &DecryptedNoteContent,
+) -> Result<(), String> {
+    let payload = crypto::encrypt_note_content(password, content)?;
+    conn.execute(
+        "UPDATE notes SET content_html = ?1, content_plain = '', crypto_salt = ?2, crypto_nonce = ?3
+         WHERE id = ?4",
+        params![payload.ciphertext_b64, payload.salt_b64, payload.nonce_b64, id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Call it once the comments are inside the encrypted content.
+fn remove_loose_comments_locked(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM note_comments WHERE note_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    mark_cleanup_pending_locked(conn)
+}
+
+fn mark_cleanup_pending_locked(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'true')",
+        params![CLEANUP_PENDING_KEY],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn comments_locked(conn: &Connection, note_id: &str) -> Result<Vec<NoteComment>, String> {
+    let mut stmt = conn
+    .prepare(
+        "SELECT id, note_id, anchor_id, quote, body, resolved, created_at, updated_at
+         FROM note_comments
+         WHERE note_id = ?1
+         ORDER BY resolved ASC, created_at ASC",
+    )
+    .map_err(|e| e.to_string())?;
+let rows = stmt
+    .query_map(params![note_id], map_comment)
+    .map_err(|e| e.to_string())?
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(|e| e.to_string())?;
+Ok(rows)
+}
+
+fn insert_comment_locked(conn: &Connection, comment: &NoteComment) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO note_comments (id, note_id, anchor_id, quote, body, resolved, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            comment.id,
+            comment.note_id,
+            comment.anchor_id,
+            comment.quote,
+            comment.body,
+            comment.resolved,
+            comment.created_at,
+            comment.updated_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Links every attachment referenced in `html` to `note_id`, so orphan cleanup keeps its file.
 /// Must be called with the connection lock already held.
 fn link_html_attachments_locked(
@@ -3836,14 +3988,14 @@ mod tests {
         let json = serde_json::to_value(db.export_backup_json().unwrap()).unwrap();
         let exported = &json["notes"][0];
         let field = |name: &str| exported[name].as_str().unwrap().to_string();
-        let (html, _) = crypto::decrypt_note_content(
+        let content = crypto::decrypt_note_content(
             "contraseña larga",
             &field("cryptoSalt"),
             &field("cryptoNonce"),
             &field("contentHtml"),
         )
         .unwrap();
-        assert_eq!(html, "<p>secreto</p>");
+        assert_eq!(content.html, "<p>secreto</p>");
     }
 
     #[test]
@@ -3860,6 +4012,199 @@ mod tests {
         assert_eq!(db.list_notes(None, None).unwrap().len(), 1);
         assert!(db.list_folders().unwrap().is_empty());
         drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files of the database that contain `text`, ignoring case.
+    fn files_with(dir: &Path, text: &str) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .filter(|e| {
+                let bytes = std::fs::read(e.path()).unwrap().to_ascii_lowercase();
+                bytes.windows(text.len()).any(|w| w == text.as_bytes())
+            })
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn comment_on(db: &Database, note_id: &str, body: &str) -> NoteComment {
+        db.create_note_comment(CreateCommentInput {
+            note_id: note_id.into(),
+            anchor_id: "a".into(),
+            quote: "Zanahoria citada".into(),
+            body: body.into(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn test_encrypting_leaves_no_readable_text_in_the_files() {
+        let (dir, db) = temp_db("restos");
+        // As in v2.1: what is deleted stays in the file until something overwrites it
+        db.conn.lock().unwrap().execute_batch("PRAGMA secure_delete = OFF").unwrap();
+        for i in 0..40 {
+            note_with_html(&db, &format!("<p>relleno {i} {}</p>", "texto ".repeat(200)));
+        }
+        let note = note_with_html(&db, "<p>zanahoria</p>");
+        for i in 0..5 {
+            db.update_note(UpdateNoteInput {
+                id: note.id.clone(),
+                folder_id: None,
+                title: "Título".into(),
+                content_html: format!("<p>zanahoria {i} {}</p>", "zanahoria ".repeat(900)),
+                content_plain: format!("zanahoria {i} {}", "zanahoria ".repeat(900)),
+                is_pinned: false,
+                editor_mode: None,
+                plain_language: None,
+                is_locked: None,
+            })
+            .unwrap();
+            db.create_note_snapshot(&note.id, Some("manual".into())).unwrap();
+        }
+        comment_on(&db, &note.id, "zanahoria comentada");
+        assert!(!files_with(&dir, "zanahoria").is_empty());
+
+        db.encrypt_note(&note.id, "contraseña larga").unwrap();
+        db.finish_plaintext_cleanup().unwrap();
+        assert_eq!(files_with(&dir, "zanahoria"), Vec::<String>::new());
+        // Editing it later must not bring the text back either
+        db.update_encrypted_note(UpdateEncryptedNoteInput {
+            id: note.id.clone(),
+            password: "contraseña larga".into(),
+            folder_id: None,
+            title: "Título".into(),
+            content_html: "<p>zanahoria nueva</p>".into(),
+            content_plain: "zanahoria nueva".into(),
+            is_pinned: false,
+            editor_mode: None,
+            plain_language: None,
+        })
+        .unwrap();
+        let content = db.decrypt_note_view(&note.id, "contraseña larga").unwrap();
+        assert_eq!(content.html, "<p>zanahoria nueva</p>");
+        assert_eq!(content.comments[0].body, "zanahoria comentada");
+        assert_eq!(files_with(&dir, "zanahoria"), Vec::<String>::new());
+        drop(db);
+        assert_eq!(files_with(&dir, "zanahoria"), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_notes_encrypted_by_earlier_versions_are_cleaned() {
+        let (dir, db) = temp_db("restos-v2");
+        let note = note_with_html(&db, "<p>nabo</p>");
+        db.create_note_snapshot(&note.id, Some("manual".into())).unwrap();
+        db.encrypt_note(&note.id, "contraseña larga").unwrap();
+        {
+            // State left by v2.1: readable comment, nothing pending, and deleted text in the file
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "PRAGMA secure_delete = OFF;
+                 DELETE FROM settings;
+                 INSERT INTO note_comments (id, note_id, quote, body, created_at, updated_at)
+                 SELECT 'c1', id, 'cita nabo', 'nabo comentado', 'x', 'x' FROM notes;
+                 CREATE TABLE sobra (t TEXT);
+                 INSERT INTO sobra VALUES ('zanahoria');
+                 DROP TABLE sobra;
+                 INSERT INTO notes_fts (notes_fts, rank) VALUES ('secure-delete', 0);
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        drop(db);
+        assert!(!files_with(&dir, "zanahoria").is_empty());
+
+        let db = Database::open(&dir.join("test.db")).unwrap();
+        db.finish_plaintext_cleanup().unwrap();
+        assert!(files_with(&dir, "zanahoria").is_empty());
+        assert!(!files_with(&dir, "nabo").is_empty());
+
+        assert!(db.decrypt_note_view(&note.id, "otra contraseña").is_err());
+        assert_eq!(db.list_note_comments(&note.id).unwrap().len(), 1);
+        for _ in 0..2 {
+            let content = db.decrypt_note_view(&note.id, "contraseña larga").unwrap();
+            assert_eq!(content.comments.len(), 1);
+            assert_eq!(content.comments[0].body, "nabo comentado");
+        }
+        assert!(db.list_note_comments(&note.id).unwrap().is_empty());
+        assert!(files_with(&dir, "nabo").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_comments_survive_encryption_and_duplicates() {
+        let db = Database::open_in_memory().unwrap();
+        let note = note_with_html(&db, "<p>x</p>");
+        let comment = comment_on(&db, &note.id, "uno");
+        let html = format!(r#"<p><span data-comment-id="{}">x</span></p>"#, comment.id);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE notes SET content_html = ?1", params![html])
+            .unwrap();
+        let pass = "contraseña larga";
+        assert!(db.encrypt_note(&note.id, "contraseñ").is_err());
+        db.encrypt_note(&note.id, pass).unwrap();
+        assert!(db
+            .create_note_comment(CreateCommentInput {
+                note_id: note.id.clone(),
+                anchor_id: String::new(),
+                quote: String::new(),
+                body: "en claro".into(),
+            })
+            .is_err());
+
+        let mut comments = db.decrypt_note_view(&note.id, pass).unwrap().comments;
+        comments[0].resolved = true;
+        assert!(db.save_encrypted_comments(&note.id, "otra contraseña", comments.clone()).is_err());
+        db.save_encrypted_comments(&note.id, pass, comments).unwrap();
+
+        let copy = db.duplicate_encrypted_note(&note.id).unwrap();
+        assert!(copy.is_encrypted);
+        for id in [&note.id, &copy.id] {
+            let open = db.remove_note_encryption(id, pass).unwrap();
+            let comments = db.list_note_comments(id).unwrap();
+            assert_eq!(comments.len(), 1);
+            assert!(comments[0].resolved);
+            assert!(open.content_html.contains(&comments[0].id));
+        }
+    }
+
+    /// The erasing index is a newer feature of SQLite: checks that it stays consistent.
+    #[test]
+    fn test_search_index_stays_consistent() {
+        let (dir, db) = temp_db("indice");
+        let words = ["casa", "perro", "árbol", "cielo", "mar", "sol", "luna"];
+        let mut ids = Vec::new();
+        for i in 0..400usize {
+            let text = format!("{} {} n{i}", words[i % 7], words[(i * 3) % 7]).repeat(1 + i % 20);
+            ids.push(note_with_html(&db, "<p>a</p>").id);
+            let id = ids[(i * 7) % ids.len()].clone();
+            if i % 5 == 0 {
+                db.delete_note(&id).unwrap();
+            } else {
+                db.update_note(UpdateNoteInput {
+                    id,
+                    folder_id: None,
+                    title: words[i % 7].into(),
+                    content_html: "<p>a</p>".into(),
+                    content_plain: text,
+                    is_pinned: false,
+                    editor_mode: None,
+                    plain_language: None,
+                    is_locked: None,
+                })
+                .unwrap();
+            }
+        }
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO notes_fts (notes_fts) VALUES ('integrity-check')", [])
+            .unwrap();
+        assert!(!db.search_notes_global("perro").unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

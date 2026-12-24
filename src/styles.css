@@ -6099,6 +6099,17 @@ select:focus-visible,
   color: var(--text-primary);
 }
 
+.crypto-limits {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.crypto-limits ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
 .inline-form-error {
   font-size: 12px;
   font-weight: 600;

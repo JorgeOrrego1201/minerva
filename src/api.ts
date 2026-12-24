@@ -35,6 +35,7 @@ const mockStore = {
   folders: [] as Folder[],
   notes: [] as Note[],
   comments: [] as NoteComment[],
+  encrypted: new Map<string, { password: string; content: DecryptedNoteContent }>(),
   events: [] as ReminderEvent[],
   snapshots: [] as NoteSnapshot[],
   templates: [
@@ -59,6 +60,12 @@ const mockStore = {
     defaultNewNoteMode: "ask",
   } as AppSettings,
 };
+
+function mockDecrypt(id: string, password: string): DecryptedNoteContent {
+  const secret = mockStore.encrypted.get(id);
+  if (secret?.password !== password) throw new Error("Contraseña incorrecta o contenido dañado");
+  return secret.content;
+}
 
 export const api = {
   async listFolders(): Promise<Folder[]> {
@@ -158,6 +165,9 @@ export const api = {
 
   async updateNote(input: UpdateNoteInput): Promise<Note> {
     if (!isTauri()) {
+      if (mockStore.encrypted.has(input.id)) {
+        throw new Error("Esta nota está cifrada; usa el flujo de guardado cifrado");
+      }
       const idx = mockStore.notes.findIndex((n) => n.id === input.id);
       const now = new Date().toISOString().slice(0, 19);
       if (idx >= 0) {
@@ -731,40 +741,83 @@ export const api = {
 
   // ==================== ENCRYPTION & DEDUPLICATED ATTACHMENTS ====================
 
+  /** Follow with finishPlaintextCleanup, which erases the readable text left in the files. */
   async encryptNote(id: string, password: string): Promise<Note> {
     if (!isTauri()) {
       const n = mockStore.notes.find((x) => x.id === id)!;
-      n.isEncrypted = true;
-      return n;
+      mockStore.encrypted.set(id, {
+        password,
+        content: {
+          html: n.contentHtml,
+          plain: n.contentPlain,
+          comments: mockStore.comments.filter((c) => c.noteId === id),
+        },
+      });
+      mockStore.comments = mockStore.comments.filter((c) => c.noteId !== id);
+      Object.assign(n, { isEncrypted: true, contentHtml: "Y2lmcmFkbw==", contentPlain: "" });
+      return { ...n };
     }
     return invoke<Note>("encrypt_note", { id, password });
   },
 
+  /** Can take a while. If it fails, it is tried again the next time the app starts. */
+  async finishPlaintextCleanup(): Promise<void> {
+    if (isTauri()) await invoke("finish_plaintext_cleanup");
+  },
+
   async decryptNoteView(id: string, password: string): Promise<DecryptedNoteContent> {
-    if (!isTauri()) {
-      const n = mockStore.notes.find((x) => x.id === id)!;
-      return { html: n.contentHtml, plain: n.contentPlain };
-    }
+    if (!isTauri()) return { ...mockDecrypt(id, password) };
     return invoke<DecryptedNoteContent>("decrypt_note_view", { id, password });
   },
 
+  /** Keeps the comments as they are: they have their own method. */
   async updateEncryptedNote(input: UpdateEncryptedNoteInput): Promise<Note> {
     if (!isTauri()) {
-      const idx = mockStore.notes.findIndex((n) => n.id === input.id);
-      if (idx >= 0) {
-        mockStore.notes[idx] = { ...mockStore.notes[idx], title: input.title, folderId: input.folderId };
-        return mockStore.notes[idx];
-      }
-      throw new Error("Note not found");
+      const content = mockDecrypt(input.id, input.password);
+      content.html = input.contentHtml;
+      content.plain = input.contentPlain;
+      const n = mockStore.notes.find((x) => x.id === input.id)!;
+      Object.assign(n, {
+        title: input.title,
+        folderId: input.folderId,
+        editorMode: input.editorMode ?? n.editorMode,
+        plainLanguage: input.plainLanguage ?? n.plainLanguage,
+      });
+      return { ...n };
     }
     return invoke<Note>("update_encrypted_note", { input });
   },
 
-  async removeNoteEncryption(id: string, password: string): Promise<Note> {
+  /** Replaces the whole list. */
+  async saveEncryptedComments(id: string, password: string, comments: NoteComment[]): Promise<void> {
+    if (!isTauri()) {
+      mockDecrypt(id, password).comments = comments;
+      return;
+    }
+    return invoke("save_encrypted_comments", { id, password, comments });
+  },
+
+  /** The copy stays encrypted, with the same password. */
+  async duplicateEncryptedNote(id: string): Promise<Note> {
     if (!isTauri()) {
       const n = mockStore.notes.find((x) => x.id === id)!;
-      n.isEncrypted = false;
-      return n;
+      const copy = { ...n, id: crypto.randomUUID(), title: `${n.title} (copia)`, isPinned: false, isLocked: false };
+      const secret = mockStore.encrypted.get(id)!;
+      mockStore.notes.unshift(copy);
+      mockStore.encrypted.set(copy.id, { ...secret, content: { ...secret.content } });
+      return { ...copy };
+    }
+    return invoke<Note>("duplicate_encrypted_note", { id });
+  },
+
+  async removeNoteEncryption(id: string, password: string): Promise<Note> {
+    if (!isTauri()) {
+      const { html, plain, comments } = mockDecrypt(id, password);
+      const n = mockStore.notes.find((x) => x.id === id)!;
+      Object.assign(n, { isEncrypted: false, contentHtml: html, contentPlain: plain });
+      mockStore.comments.push(...comments);
+      mockStore.encrypted.delete(id);
+      return { ...n };
     }
     return invoke<Note>("remove_note_encryption", { id, password });
   },

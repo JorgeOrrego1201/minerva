@@ -185,6 +185,7 @@ export interface AttachmentInfo {
 export interface DecryptedNoteContent {
   html: string;
   plain: string;
+  comments: NoteComment[];
 }
 
 export interface UpdateEncryptedNoteInput {

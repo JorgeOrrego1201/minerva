@@ -102,3 +102,119 @@ describe("NotesView: guardado al cambiar de nota", () => {
     expect(update).not.toHaveBeenCalled();
   });
 });
+
+describe("NotesView: notas cifradas", () => {
+  const PASS = "contraseña larga";
+  let root: HTMLElement;
+  let view: NotesView;
+  let secret: Note;
+  let other: Note;
+
+  const editorText = () => root.querySelector(".ProseMirror")!.textContent ?? "";
+  const unlock = async () => {
+    root.querySelector<HTMLInputElement>("#encrypted-gate-input")!.value = PASS;
+    root.querySelector("#encrypted-gate-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(editorText()).toContain("Plan secreto"));
+  };
+  const more = (action: string) =>
+    root.querySelector<HTMLButtonElement>(`[data-note-more="${action}"]`)!.click();
+  const contextMenu = async (id: string, action: string) => {
+    root
+      .querySelector(`[data-note-id="${id}"]`)!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    document.querySelector<HTMLButtonElement>(`[data-ctx="${action}"]`)!.click();
+  };
+  const submitPassword = async (value: string) => {
+    await vi.waitFor(() => expect(document.querySelector("#enc-v-pass")).not.toBeNull());
+    document.querySelector<HTMLInputElement>("#enc-v-pass")!.value = value;
+    document.querySelector("#enc-verify-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  };
+
+  beforeEach(async () => {
+    document.elementFromPoint = () => null;
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    Range.prototype.getBoundingClientRect = () => new DOMRect();
+    Element.prototype.scrollIntoView = () => {};
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    secret = await api.createNote({ title: "S", contentHtml: "<h1>Plan secreto</h1>", contentPlain: "Plan secreto" });
+    other = await api.createNote({ title: "O", contentHtml: "<p>otra</p>", contentPlain: "otra" });
+    await api.createNoteComment({ noteId: secret.id, anchorId: "a", quote: "Plan", body: "comentario secreto" });
+    await api.encryptNote(secret.id, PASS);
+    view = new NotesView(root);
+    await view.load();
+    await view.openNoteById(secret.id);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it("deshacer no trae el texto de la nota anterior", async () => {
+    await unlock();
+    await view.openNoteById(other.id);
+    const editor = (view as unknown as { editor: { commands: { undo(): boolean } } }).editor;
+    editor.commands.undo();
+    expect(editorText()).toBe("otra");
+  });
+
+  it("al bloquear no queda nada legible en pantalla", async () => {
+    await unlock();
+    view.toggleOutline();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-comments")!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain("comentario secreto"));
+    expect(root.querySelector("#outline-list")!.textContent).toContain("Plan secreto");
+    root.querySelector<HTMLButtonElement>("#btn-relock-encrypted")!.click();
+    await vi.waitFor(() => expect(editorText()).toBe(""));
+    expect(root.textContent).not.toMatch(/Plan secreto|comentario secreto/);
+  });
+
+  it("los comentarios de una nota cifrada se guardan cifrados", async () => {
+    await unlock();
+    root.querySelector<HTMLButtonElement>("#btn-toggle-comments")!.click();
+    root.querySelector<HTMLButtonElement>("[data-cmt-toggle]")!.click();
+    await vi.waitFor(async () =>
+      expect((await api.decryptNoteView(secret.id, PASS)).comments[0].resolved).toBe(true)
+    );
+    expect(await api.listNoteComments(secret.id)).toHaveLength(0);
+  });
+
+  it("duplicar crea una copia cifrada, aunque esté bloqueada", async () => {
+    const create = vi.spyOn(api, "createNote");
+    await contextMenu(secret.id, "duplicate");
+    await vi.waitFor(async () =>
+      expect((await api.listNotes()).filter((n) => n.title === "S (copia)")).toHaveLength(1)
+    );
+    const copy = (await api.listNotes()).find((n) => n.title === "S (copia)")!;
+    expect(copy.isEncrypted).toBe(true);
+    expect((await api.decryptNoteView(copy.id, PASS)).plain).toBe("Plan secreto");
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("exportar desde el menú pide la contraseña y exporta el texto", async () => {
+    const exported = vi.spyOn(api, "quickExportNote");
+    await contextMenu(secret.id, "export-docx");
+    await submitPassword(PASS);
+    await vi.waitFor(() => expect(exported).toHaveBeenCalled());
+    expect(exported.mock.calls[0][0].html).toBe("<h1>Plan secreto</h1>");
+  });
+
+  it("bloqueada no se exporta en blanco", async () => {
+    const exported = vi.spyOn(api, "quickExportNote");
+    await view.quickExportActiveNote("docx");
+    expect(exported).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Desbloquea la nota");
+  });
+
+  it("cambiar de estilo conserva el cifrado", async () => {
+    await unlock();
+    more("convert-mode");
+    await vi.waitFor(() => expect(document.querySelector("[data-confirm]")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>("[data-confirm]")!.click();
+    await vi.waitFor(async () => expect((await api.getNote(secret.id))!.editorMode).toBe("plain"));
+    expect((await api.getNote(secret.id))!.contentPlain).toBe("");
+    expect((await api.decryptNoteView(secret.id, PASS)).plain).toBe("Plan secreto");
+  });
+});

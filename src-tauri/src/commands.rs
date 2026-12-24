@@ -181,7 +181,7 @@ pub fn delete_note_comment(state: State<'_, AppState>, id: String) -> Result<(),
 }
 
 #[tauri::command]
-pub fn encrypt_note(
+pub async fn encrypt_note(
     state: State<'_, AppState>,
     id: String,
     password: String,
@@ -189,8 +189,32 @@ pub fn encrypt_note(
     state.db.encrypt_note(&id, &password)
 }
 
+/// Erases the readable text left in the files by `encrypt_note`. It can take a while.
 #[tauri::command]
-pub fn decrypt_note_view(
+pub async fn finish_plaintext_cleanup(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.finish_plaintext_cleanup()
+}
+
+#[tauri::command]
+pub async fn save_encrypted_comments(
+    state: State<'_, AppState>,
+    id: String,
+    password: String,
+    comments: Vec<NoteComment>,
+) -> Result<(), String> {
+    state.db.save_encrypted_comments(&id, &password, comments)
+}
+
+#[tauri::command]
+pub async fn duplicate_encrypted_note(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Note, String> {
+    state.db.duplicate_encrypted_note(&id)
+}
+
+#[tauri::command]
+pub async fn decrypt_note_view(
     state: State<'_, AppState>,
     id: String,
     password: String,
@@ -199,7 +223,7 @@ pub fn decrypt_note_view(
 }
 
 #[tauri::command]
-pub fn update_encrypted_note(
+pub async fn update_encrypted_note(
     state: State<'_, AppState>,
     input: UpdateEncryptedNoteInput,
 ) -> Result<Note, String> {
@@ -207,7 +231,7 @@ pub fn update_encrypted_note(
 }
 
 #[tauri::command]
-pub fn remove_note_encryption(
+pub async fn remove_note_encryption(
     state: State<'_, AppState>,
     id: String,
     password: String,
