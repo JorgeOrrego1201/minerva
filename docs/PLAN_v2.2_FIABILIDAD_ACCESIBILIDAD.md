@@ -181,14 +181,14 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ## 9. Fase 6 — Diseño adaptable y pulido
 
-- [ ] **6.1** A 900×600, dar al título al menos 200 px y llevar acciones secundarias al menú **Más**.
-- [ ] **6.2** Mantener la barra de formato en una fila y mover a **Más** lo que no quepa, sin perder acceso con teclado.
-- [ ] **6.3** Ajustar la hoja al ancho disponible en ventanas pequeñas, sin alterar los márgenes de impresión.
-- [ ] **6.4** Dividir Preferencias en **General**, **Editor**, **Recordatorios** y **Datos**, con el botón de guardar siempre visible.
-- [ ] **6.5** Añadir el tema **Según el sistema** y mantener la elección actual de cada usuario.
-- [ ] **6.6** Reducir los 20 tamaños de letra a unos 6 mediante variables, con 12 px como mínimo general. Unificar también los radios.
-- [ ] **6.7** Mostrar los eventos cortos en una sola línea con hora y título.
-- [ ] **6.8** Cambiar el icono de búsqueda global y corregir las mayúsculas de las fechas en Agenda.
+- [x] **6.1** A 900×600, dar al título al menos 200 px y llevar acciones secundarias al menú **Más**.
+- [x] **6.2** Mantener la barra de formato en una fila y mover a **Más** lo que no quepa, sin perder acceso con teclado.
+- [x] **6.3** Ajustar la hoja al ancho disponible en ventanas pequeñas, sin alterar los márgenes de impresión.
+- [x] **6.4** Dividir Preferencias en **General**, **Editor**, **Recordatorios** y **Datos**, con el botón de guardar siempre visible.
+- [x] **6.5** Añadir el tema **Según el sistema** y mantener la elección actual de cada usuario.
+- [x] **6.6** Reducir los 20 tamaños de letra a unos 6 mediante variables, con 12 px como mínimo general. Unificar también los radios.
+- [x] **6.7** Mostrar los eventos cortos en una sola línea con hora y título.
+- [x] **6.8** Cambiar el icono de búsqueda global y corregir las mayúsculas de las fechas en Agenda.
 
 **Aceptación:** sin recortes a 900×600, 1280×820 y 1920×1080, en ambos temas y con Windows al 100 % y 150 %.
 

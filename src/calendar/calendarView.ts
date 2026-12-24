@@ -54,6 +54,9 @@ interface PositionedEvent {
   totalCols: number;
 }
 
+/** Shorter blocks show the time and title in one line. */
+const TWO_LINE_BLOCK_PX = 44;
+
 // Month view sizes in styles.css: weekday row, padding and header of a cell, and chip plus gap
 const MONTH_WEEKDAYS_HEIGHT = 32;
 const MONTH_CELL_CHROME = 38;
@@ -538,9 +541,7 @@ export class CalendarView {
                         const completed = ev.status === "COMPLETED";
                         const projected = Boolean(ev.isProjected);
                         const timeTxt = ev.allDay ? "" : `<span class="chip-time">${formatTimeHM(ev.startAt)}</span>`;
-                        const tip = projected
-                          ? `${ev.title} (Ocurrencia recurrente)`
-                          : ev.title;
+                        const tip = eventLabel(ev);
                         return `
                           <button class="event-chip ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${ev.id}" draggable="${!projected}" style="--ev-color:${escapeHtml(ev.color)}" title="${escapeHtml(tip)}">
                             ${timeTxt}
@@ -675,10 +676,10 @@ export class CalendarView {
                 const completed = p.ev.status === "COMPLETED";
                 const projected = Boolean(p.ev.isProjected);
                 return `
-                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""}" role="button" tabindex="0" aria-label="${escapeHtml(eventLabel(p.ev))}" data-ev-id="${p.ev.id}" draggable="${!projected && p.startsHere}"
+                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""} ${p.heightPx < TWO_LINE_BLOCK_PX ? "is-short" : ""}" role="button" tabindex="0" aria-label="${escapeHtml(eventLabel(p.ev))}" title="${escapeHtml(eventLabel(p.ev))}" data-ev-id="${p.ev.id}" draggable="${!projected && p.startsHere}"
                        style="top:${p.topPx}px;height:${p.heightPx}px;left:calc(${leftPct}% + 2px);width:calc(${widthPct}% - 4px);--ev-color:${escapeHtml(p.ev.color)}">
                     <div class="teb-title">${escapeHtml(p.ev.title)}</div>
-                    <div class="teb-time">${formatEventTimeEs(p.ev)}${p.ev.recurrenceRule !== "NONE" ? " · ↻" : ""}</div>
+                    <div class="teb-time">${p.heightPx < TWO_LINE_BLOCK_PX ? formatTimeHM(p.ev.startAt) : formatEventTimeEs(p.ev)}${p.ev.recurrenceRule !== "NONE" && p.heightPx >= TWO_LINE_BLOCK_PX ? " · ↻" : ""}</div>
                     ${days.length === 1 && p.ev.description ? `<div class="teb-desc">${escapeHtml(p.ev.description)}</div>` : ""}
                     ${!projected && p.endsHere ? `<div class="resize-handle" data-resize-id="${p.ev.id}" data-start-mins="${p.startMins}" data-end-mins="${p.endMins}" title="Arrastra para cambiar la duración"></div>` : ""}
                   </div>`;

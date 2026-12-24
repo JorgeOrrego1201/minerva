@@ -167,6 +167,9 @@ export const icons = {
     svg(`<path d="M2 19V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>`, s),
   calendarPlus: (s = 14) =>
     svg(`<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>`, s),
+  searchAll: (s = 16) =>
+    svg(`<path d="M4 5h16M4 10h6M4 15h5"/><circle cx="15.5" cy="14.5" r="4"/><path d="m21 20-2.6-2.6"/>`, s),
+  chevronsRight: (s = 16) => svg(`<path d="m7 6 6 6-6 6M13 6l6 6-6 6"/>`, s),
   sparkles: (s = 14) =>
     svg(`<path d="m12 3-1.9 5.1L5 10l5.1 1.9L12 17l1.9-5.1L19 10l-5.1-1.9Z"/>`, s),
   zipBox: (s = 15) =>

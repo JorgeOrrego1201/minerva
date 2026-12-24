@@ -107,7 +107,7 @@ export interface UpdateEventInput {
 }
 
 export interface AppSettings {
-  theme: "light" | "dark";
+  theme: "light" | "dark" | "system";
   minimizeToTray: boolean;
   soundEnabled: boolean;
   exportDir: string | null;

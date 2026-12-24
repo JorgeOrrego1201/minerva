@@ -110,6 +110,7 @@ import {
   unsavedNoteDialog,
 } from "../utils/dialogs";
 import { NoteSaveQueue } from "./noteSaveQueue";
+import { OverflowBar } from "./overflowBar";
 import { icons } from "../utils/icons";
 
 const lowlight = createLowlight(common);
@@ -177,6 +178,11 @@ const EXPORT_FORMAT_ITEMS: Array<{ fmt: ExportFormat; badge: string; label: stri
   { fmt: "html", badge: ".html", label: "HTML" },
   { fmt: "txt", badge: ".txt", label: "Texto" },
 ];
+
+const COMPACT_PANE_WIDTH = 700;
+// As in styles.css: A4 sheet, and the same sheet with the side margins of a narrow pane
+const SHEET_WIDTH = 794;
+const NARROW_SHEET_WIDTH = 706;
 
 const TABLE_GRID_ROWS = 8;
 const TABLE_GRID_COLS = 8;
@@ -262,6 +268,8 @@ export class NotesView {
   // Format Painter state
   private copiedFormat: CopiedFormatStyle | null = null;
   private formatPainterArmed = false;
+
+  private overflowBars: OverflowBar[] = [];
 
   // Auto-snapshot tracking
   private lastSnapshotTimeByNote = new Map<string, number>();
@@ -877,7 +885,25 @@ export class NotesView {
         : "Cambiar a vista continua sin páginas (ancho completo)";
       this.widthToggleBtnEl.innerHTML = `${icons.pageWidth(13)} <span>${isFull ? "Sin páginas" : "Paginado A4"}</span>`;
     }
+    this.fitPaneWidth();
     this.updateRichPageIndicator();
+  }
+
+  /** Adapts the bars and the sheet to a narrow pane: small window, wide sidebar or split view. */
+  private fitPaneWidth(): void {
+    if (this.editorPaneEl.clientWidth === 0) return;
+    const compact = this.editorPaneEl.clientWidth < COMPACT_PANE_WIDTH;
+    if (compact !== this.editorPaneEl.classList.contains("is-compact")) {
+      this.editorPaneEl.classList.toggle("is-compact", compact);
+      this.overflowBars.forEach((bar) => bar.refresh());
+    }
+
+    const available = this.editorScrollWrapEl.clientWidth;
+    if (available === 0) return;
+    const narrow = available < SHEET_WIDTH + 2 * 36;
+    const fit = narrow ? Math.min(1, (available - 2 * 12) / NARROW_SHEET_WIDTH) : 1;
+    this.editorScrollWrapEl.classList.toggle("is-narrow", narrow);
+    this.editorPaperEl.style.setProperty("--sheet-fit", this.editorWidthMode === "full" ? "1" : fit.toFixed(3));
   }
 
   private updateRichPageIndicator(): void {
@@ -927,7 +953,7 @@ export class NotesView {
                 <span class="search-icon">${icons.search(15)}</span>
                 <input id="notes-search-input" type="search" placeholder="Buscar notas o #etiquetas..." autocomplete="off" />
               </div>
-              <button type="button" class="icon-btn search-global-btn" id="btn-global-search" title="Búsqueda global con extractos (Ctrl+Shift+F)" aria-label="Búsqueda global">${icons.sparkles(16)}</button>
+              <button type="button" class="icon-btn search-global-btn" id="btn-global-search" title="Búsqueda global con extractos (Ctrl+Shift+F)" aria-label="Búsqueda global">${icons.searchAll(16)}</button>
             </div>
           </div>
 
@@ -1065,6 +1091,7 @@ export class NotesView {
                 <div class="dropdown-wrap">
                   <button class="icon-btn" id="btn-note-more" title="Más acciones de la nota (Esquema, Historial, Plantilla, Papelera)">${icons.moreHorizontal(16)}</button>
                   <div class="dropdown-menu hidden" id="note-more-dropdown">
+                    <div class="topbar-overflow is-empty" id="topbar-overflow"></div>
                     <button type="button" class="dd-icon-row" data-note-more="outline">
                       <span class="dd-row-left">${icons.outline(14)} <span>Esquema del documento</span></span>
                       <span class="dd-check hidden" id="more-outline-check">${icons.check(13)}</span>
@@ -1303,6 +1330,14 @@ export class NotesView {
 
                 <button class="tb-btn" id="btn-insert-image" title="Insertar imagen (o pega con Ctrl+V)">${icons.image(15)}</button>
                 <input type="file" id="note-image-file-input" accept="image/*" class="hidden" />
+
+              </div>
+              <div class="tb-group">
+                <!-- Groups that don't fit in the window -->
+                <div class="custom-dd-wrap">
+                  <button class="tb-btn hidden" id="btn-toolbar-overflow" title="Mostrar las herramientas que no caben">${icons.chevronsRight(15)}</button>
+                  <div class="custom-dd-menu custom-dd-right tb-overflow-panel hidden" id="toolbar-overflow"></div>
+                </div>
 
                 <!-- Secondary Format Popover (keeps toolbar clean on 1 line) -->
                 <div class="custom-dd-wrap">
@@ -2240,7 +2275,10 @@ export class NotesView {
     const exportMenu = this.root.querySelector<HTMLElement>("#export-dropdown")!;
     const noteMoreMenu = this.root.querySelector<HTMLElement>("#note-more-dropdown")!;
 
+    const overflowPanel = this.root.querySelector<HTMLElement>("#toolbar-overflow")!;
+
     const allPopovers = [
+      overflowPanel,
       headingMenu,
       fontMenu,
       sizeMenu,
@@ -2255,9 +2293,13 @@ export class NotesView {
       this.checklistMenuEl,
     ];
 
+    const popoverTriggers = new Map<HTMLElement, HTMLElement>();
     const closeAllPopovers = (except?: HTMLElement) => {
       allPopovers.forEach((p) => {
-        if (p !== except) p.classList.add("hidden");
+        // A menu opened from the overflow panel keeps the panel open
+        if (p === except || (except && p.contains(except))) return;
+        p.classList.add("hidden");
+        popoverTriggers.get(p)?.setAttribute("aria-expanded", "false");
       });
       this.root.querySelectorAll(".folder-action-menu").forEach((m) => m.classList.add("hidden"));
     };
@@ -2267,7 +2309,50 @@ export class NotesView {
       const willOpen = menu.classList.contains("hidden");
       closeAllPopovers(menu);
       menu.classList.toggle("hidden", !willOpen);
+      const trigger = e.currentTarget as HTMLElement;
+      popoverTriggers.set(menu, trigger);
+      trigger.setAttribute("aria-expanded", String(willOpen));
     };
+
+    this.root
+      .querySelector("#btn-toolbar-overflow")!
+      .addEventListener("click", (e) => togglePopover(overflowPanel, e));
+    const findIn = (scope: HTMLElement, sel: string) => scope.querySelector<HTMLElement>(sel)!;
+    const topbarEl = findIn(this.root, ".editor-topbar");
+    this.overflowBars = [
+      new OverflowBar(
+        this.toolbarEl,
+        [
+          '[data-align="left"]',
+          '[data-cmd="bulletList"]',
+          '[data-cmd="undo"]',
+          '[data-cmd="blockquote"]',
+          "#btn-text-color",
+          '[data-cmd="bold"]',
+        ].map((sel) => findIn(this.toolbarEl, sel).closest<HTMLElement>(".tb-group")!),
+        overflowPanel,
+        findIn(this.toolbarEl, "#btn-toolbar-overflow"),
+        closeAllPopovers
+      ),
+      new OverflowBar(
+        topbarEl,
+        [
+          "#btn-toggle-split",
+          "#btn-lock-note",
+          "#btn-toggle-comments",
+          "#btn-pin-note",
+          "#btn-toggle-find",
+        ].map((sel) => findIn(topbarEl, sel)),
+        findIn(topbarEl, "#topbar-overflow"),
+        null,
+        closeAllPopovers
+      ),
+    ];
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(() => this.fitPaneWidth());
+      observer.observe(this.editorPaneEl);
+      observer.observe(this.editorScrollWrapEl);
+    }
 
     // Detailed Statistics Popover
     this.wordCountBtnEl.addEventListener("click", (e) => {
@@ -2325,9 +2410,10 @@ export class NotesView {
       .addEventListener("click", (e) => togglePopover(noteMoreMenu, e));
     noteMoreMenu.addEventListener("click", (e) => {
       e.stopPropagation();
+      if ((e.target as HTMLElement).closest("#topbar-overflow button")) closeAllPopovers();
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-note-more]");
       if (!btn) return;
-      noteMoreMenu.classList.add("hidden");
+      closeAllPopovers();
       const act = btn.dataset.noteMore!;
       if (act === "outline") this.toggleOutline();
       else if (act === "history") void this.openVersionHistory();
@@ -2866,7 +2952,9 @@ export class NotesView {
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
       this.closeNoteContextMenu();
+      const focusedIn = [...popoverTriggers].find(([menu]) => menu.contains(document.activeElement));
       closeAllPopovers();
+      focusedIn?.[1].focus();
     });
     this.notesListEl.addEventListener("scroll", () => this.closeNoteContextMenu());
   }
@@ -4439,18 +4527,18 @@ export class NotesView {
   private updateWordCount(): void {
     if (this.isActiveNotePlain() && this.plainEditor) {
       const s = this.plainEditor.getWordStats();
-      this.wordCountBtnEl.textContent =
+      this.wordCountBtnEl.innerHTML =
         s.selectionChars > 0
           ? `${s.selectionWords}/${s.words} palabras · ${s.lines} líneas`
-          : `${s.lines} ${s.lines === 1 ? "línea" : "líneas"} · ${s.charsWithSpaces} caracteres`;
+          : `${s.lines} ${s.lines === 1 ? "línea" : "líneas"}<span class="char-count"> · ${s.charsWithSpaces} caracteres</span>`;
       return;
     }
     if (!this.editor) return;
     const stats = computeDocumentStats(this.editor);
-    this.wordCountBtnEl.textContent =
+    this.wordCountBtnEl.innerHTML =
       stats.selectionWords > 0
         ? `${stats.selectionWords}/${stats.words} palabras · ~${stats.readingTimeLabel}`
-        : `${stats.words} ${stats.words === 1 ? "palabra" : "palabras"} · ${stats.charsWithSpaces} caracteres`;
+        : `${stats.words} ${stats.words === 1 ? "palabra" : "palabras"}<span class="char-count"> · ${stats.charsWithSpaces} caracteres</span>`;
   }
 
   private renderStatsPopover(): void {
