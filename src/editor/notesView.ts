@@ -2038,7 +2038,222 @@ export class NotesView {
       this.editor?.chain().focus().extendMarkRange("link").unsetLink().run();
     });
 
-    document.addEventListener("click", () => closeAllPopovers());
+    document.addEventListener("click", () => {
+      closeAllPopovers();
+      this.closeNoteContextMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") this.closeNoteContextMenu();
+    });
+    this.notesListEl.addEventListener("scroll", () => this.closeNoteContextMenu());
+  }
+
+  private closeNoteContextMenu(): void {
+    document.querySelector("#minerva-note-ctx-menu")?.remove();
+  }
+
+  private async moveNoteToFolder(noteId: string, targetFolderId: string | null): Promise<void> {
+    if (this.activeNote?.id === noteId) {
+      await this.flushPendingSave();
+    }
+    const note = await api.getNote(noteId);
+    if (!note || note.deletedAt || note.folderId === targetFolderId) return;
+    const prevFolderId = note.folderId;
+    const updated = await api.updateNote({
+      id: note.id,
+      folderId: targetFolderId,
+      title: note.title,
+      contentHtml: note.contentHtml,
+      contentPlain: note.contentPlain,
+      isPinned: note.isPinned,
+    });
+    if (this.activeNote?.id === noteId) {
+      this.activeNote = updated;
+      this.folderSelectEl.value = targetFolderId ?? "";
+    }
+    await this.refreshNotes();
+    const folderName = targetFolderId
+      ? this.folders.find((f) => f.id === targetFolderId)?.name ?? "la carpeta"
+      : "Sin carpeta";
+    showStatusToast(`"${updated.title || "Sin título"}" movida a ${folderName}`, "success", {
+      actionLabel: "Deshacer",
+      onAction: () => {
+        void (async () => {
+          const latest = await api.getNote(noteId);
+          if (!latest || latest.deletedAt) return;
+          const reverted = await api.updateNote({
+            id: latest.id,
+            folderId: prevFolderId,
+            title: latest.title,
+            contentHtml: latest.contentHtml,
+            contentPlain: latest.contentPlain,
+            isPinned: latest.isPinned,
+          });
+          if (this.activeNote?.id === noteId) {
+            this.activeNote = reverted;
+            this.folderSelectEl.value = prevFolderId ?? "";
+          }
+          await this.refreshNotes();
+          showStatusToast("Carpeta restaurada", "info");
+        })();
+      },
+    });
+  }
+
+  private openNoteContextMenu(note: Note, clientX: number, clientY: number): void {
+    this.closeNoteContextMenu();
+    const menu = document.createElement("div");
+    menu.id = "minerva-note-ctx-menu";
+    menu.className = "note-context-menu";
+
+    if (note.deletedAt) {
+      menu.innerHTML = `
+        <button type="button" data-ctx="restore">${icons.undo(13)} <span>Restaurar nota</span></button>
+        <div class="dd-divider"></div>
+        <button type="button" class="danger-link" data-ctx="purge">${icons.trash(13)} <span>Eliminar definitivamente</span></button>
+      `;
+    } else {
+      const folderTargets = [
+        `<button type="button" data-ctx-folder="" class="${note.folderId === null ? "selected" : ""}"><span>Sin carpeta</span>${note.folderId === null ? icons.check(12) : ""}</button>`,
+        ...this.folders.map(
+          (f) => `
+            <button type="button" data-ctx-folder="${f.id}" class="${note.folderId === f.id ? "selected" : ""}">
+              <span class="dd-row-left"><span class="dot" style="background:${escapeHtml(f.color)}"></span><span>${escapeHtml(f.name)}</span></span>
+              ${note.folderId === f.id ? icons.check(12) : ""}
+            </button>`
+        ),
+      ].join("");
+
+      menu.innerHTML = `
+        <button type="button" data-ctx="pin">${icons.pin(13)} <span>${note.isPinned ? "Desfijar nota" : "Fijar nota"}</span></button>
+        <button type="button" data-ctx="duplicate">${icons.copy(13)} <span>Duplicar nota</span></button>
+        <div class="dd-divider"></div>
+        <button type="button" data-ctx="export-docx">${icons.download(13)} <span>Exportar rápido (.docx)</span></button>
+        <button type="button" data-ctx="export-pdf">${icons.download(13)} <span>Exportar rápido (.pdf)</span></button>
+        <div class="dd-divider"></div>
+        <div class="dd-menu-title">Mover a carpeta</div>
+        <div class="ctx-folder-list">${folderTargets}</div>
+        <div class="dd-divider"></div>
+        <button type="button" class="danger-link" data-ctx="trash">${icons.trash(13)} <span>Mover a la papelera</span></button>
+      `;
+    }
+
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    const left = Math.min(window.innerWidth - rect.width - 10, Math.max(8, clientX));
+    const top = Math.min(window.innerHeight - rect.height - 10, Math.max(8, clientY));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    menu.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const folderBtn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-ctx-folder]");
+      if (folderBtn) {
+        this.closeNoteContextMenu();
+        const fid = folderBtn.dataset.ctxFolder || null;
+        void this.moveNoteToFolder(note.id, fid);
+        return;
+      }
+
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-ctx]");
+      if (!btn) return;
+      this.closeNoteContextMenu();
+      const act = btn.dataset.ctx!;
+
+      void (async () => {
+        if (act === "pin") {
+          const updated = await api.togglePinNote(note.id);
+          if (this.activeNote?.id === note.id) {
+            this.activeNote = updated;
+            this.pinBtnEl.classList.toggle("active", updated.isPinned);
+          }
+          await this.refreshNotes();
+        } else if (act === "duplicate") {
+          const src = await api.getNote(note.id);
+          if (!src) return;
+          const copy = await api.createNote({
+            folderId: src.folderId,
+            title: `${src.title || "Sin título"} (copia)`,
+            contentHtml: src.contentHtml,
+            contentPlain: src.contentPlain,
+          });
+          await this.refreshNotes();
+          await this.selectNote(copy.id);
+          showStatusToast("Nota duplicada", "success");
+        } else if (act === "export-docx" || act === "export-pdf") {
+          const fmt: ExportFormat = act === "export-docx" ? "docx" : "pdf";
+          const src = await api.getNote(note.id);
+          if (!src) return;
+          if (fmt === "pdf") showStatusToast("Generando PDF...", "info");
+          try {
+            const res = await api.quickExportNote({
+              title: src.title || "Sin título",
+              html: src.contentHtml,
+              format: fmt,
+            });
+            showExportSuccessToast(res, "Exportación rápida");
+          } catch (err) {
+            showStatusToast(`Error exportando a .${fmt}: ${err}`, "error");
+          }
+        } else if (act === "trash") {
+          const ok = await confirmDialog({
+            title: "Mover nota a la papelera",
+            message: `¿Enviar "${note.title || "Sin título"}" a la papelera? Podrás restaurarla después.`,
+            confirmText: "Mover a papelera",
+            danger: true,
+          });
+          if (!ok) return;
+          if (this.activeNote?.id === note.id) {
+            await this.flushPendingSave();
+            this.activeNote = null;
+          }
+          await api.deleteNote(note.id);
+          await this.refreshNotes();
+          if (!this.activeNote && this.notes.length > 0) {
+            await this.selectNote(this.notes[0].id);
+          } else if (!this.activeNote) {
+            this.updateEditorVisibility();
+          }
+          showStatusToast(`"${note.title || "Sin título"}" movida a la papelera`, "info", {
+            actionLabel: "Deshacer",
+            onAction: () => {
+              void (async () => {
+                await api.restoreNote(note.id);
+                this.viewingTrash = false;
+                this.renderFolders();
+                await this.refreshNotes();
+                await this.selectNote(note.id);
+                showStatusToast("Nota restaurada", "success");
+              })();
+            },
+          });
+        } else if (act === "restore") {
+          await api.restoreNote(note.id);
+          this.viewingTrash = false;
+          this.renderFolders();
+          await this.refreshNotes();
+          await this.selectNote(note.id);
+          showStatusToast("Nota restaurada correctamente", "success");
+        } else if (act === "purge") {
+          const ok = await confirmDialog({
+            title: "Eliminar definitivamente",
+            message: `¿Borrar para siempre "${note.title || "Sin título"}"? No podrás recuperarla.`,
+            confirmText: "Eliminar para siempre",
+            danger: true,
+          });
+          if (!ok) return;
+          if (this.activeNote?.id === note.id) this.activeNote = null;
+          await api.purgeNote(note.id);
+          await this.refreshNotes();
+          if (!this.activeNote && this.trashedNotes.length > 0) {
+            await this.selectNote(this.trashedNotes[0].id);
+          } else if (!this.activeNote) {
+            this.updateEditorVisibility();
+          }
+          showStatusToast("Nota eliminada definitivamente", "info");
+        }
+      })();
+    });
   }
 
   private async duplicateActiveNote(): Promise<void> {
@@ -2121,6 +2336,24 @@ export class NotesView {
         this.selectedFolderId = btn.dataset.folder || null;
         this.renderFolders();
         await this.refreshNotes();
+      });
+
+      btn.addEventListener("dragover", (e) => {
+        if (!e.dataTransfer?.types.includes("application/x-minerva-note")) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        btn.classList.add("drop-target");
+      });
+      btn.addEventListener("dragleave", () => {
+        btn.classList.remove("drop-target");
+      });
+      btn.addEventListener("drop", (e) => {
+        btn.classList.remove("drop-target");
+        const noteId = e.dataTransfer?.getData("application/x-minerva-note");
+        if (!noteId) return;
+        e.preventDefault();
+        const targetFolderId = btn.dataset.folder || null;
+        void this.moveNoteToFolder(noteId, targetFolderId);
       });
     });
 
@@ -2300,7 +2533,7 @@ export class NotesView {
         const snippet = (n.contentPlain || "Sin contenido").replace(/\s+/g, " ").slice(0, 88);
         const noteTags = extractTagsFromText(`${n.title} ${n.contentPlain}`).slice(0, 3);
         return `
-          <div class="note-card ${active ? "active" : ""} ${n.deletedAt ? "trashed-card" : ""}" data-note-id="${n.id}" tabindex="0" role="button">
+          <div class="note-card ${active ? "active" : ""} ${n.deletedAt ? "trashed-card" : ""}" data-note-id="${n.id}" draggable="${!n.deletedAt}" tabindex="0" role="button">
             <div class="note-card-top">
               <span class="note-card-title">${n.isPinned ? `<span class="pin-inline">${icons.pin(12)}</span>` : ""}${escapeHtml(n.title || "Sin título")}</span>
             </div>
@@ -2319,15 +2552,34 @@ export class NotesView {
       })
       .join("");
 
+    const itemMap = new Map(items.map((n) => [n.id, n]));
     this.notesListEl.querySelectorAll<HTMLElement>("[data-note-id]").forEach((card) => {
+      const noteId = card.dataset.noteId!;
       card.addEventListener("click", () => {
-        void this.selectNote(card.dataset.noteId!);
+        void this.selectNote(noteId);
       });
       card.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          void this.selectNote(card.dataset.noteId!);
+          void this.selectNote(noteId);
         }
+      });
+      card.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        const note = itemMap.get(noteId);
+        if (note) this.openNoteContextMenu(note, e.clientX, e.clientY);
+      });
+      card.addEventListener("dragstart", (e) => {
+        if (card.getAttribute("draggable") !== "true") {
+          e.preventDefault();
+          return;
+        }
+        e.dataTransfer?.setData("application/x-minerva-note", noteId);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        card.classList.add("dragging");
+      });
+      card.addEventListener("dragend", () => {
+        card.classList.remove("dragging");
       });
     });
   }
