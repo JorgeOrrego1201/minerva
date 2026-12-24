@@ -1,43 +1,15 @@
 /* ==================== STAGE 3 (v2.4): ENCRYPTION, ATTACHMENTS, SUBFOLDERS & FILTERS ==================== */
 
-/* Nested folders hierarchy */
-.folder-depth-1 {
-  margin-left: 12px;
-}
-
-.folder-depth-2 {
-  margin-left: 24px;
-}
-
-.folder-branch-glyph {
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-  margin-right: 1px;
-}
-
-/* Combined sort & filter bar in sidebar */
-.notes-filter-bar {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.notes-filter-bar select {
-  width: 100%;
-}
-
 /* Encrypted note gate, banner & badges */
 .encrypted-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 16px;
-  background: rgba(37, 99, 235, 0.1);
-  border-bottom: 1px solid rgba(37, 99, 235, 0.28);
+  padding: 6px 16px;
+  background: var(--blue-soft);
   color: var(--text-primary);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
 }
 
 .encrypted-banner > span {
@@ -52,17 +24,12 @@
   align-items: center;
   justify-content: center;
   padding: 32px;
-  background: var(--bg-app);
+  background: var(--bg-surface);
 }
 
 .encrypted-gate-card {
   width: 100%;
   max-width: 420px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
-  padding: 28px 26px;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -109,8 +76,8 @@
   line-height: 1.45;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  background: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.32);
+  background: var(--yellow-soft);
+  border: 1px solid var(--border);
   color: var(--text-primary);
 }
 
@@ -127,22 +94,17 @@
 
 .inline-form-error {
   font-size: var(--fs-xs);
-  font-weight: 600;
-  color: #dc2626;
+  font-weight: 500;
+  color: var(--danger);
 }
 
 .note-enc-badge {
-  background: rgba(37, 99, 235, 0.12) !important;
-  color: var(--accent) !important;
-  border-color: rgba(37, 99, 235, 0.28) !important;
   display: inline-flex;
   align-items: center;
-  padding: 2px 5px;
+  padding: 3px;
 }
 
 .tab-enc-dot {
-  background: var(--accent-soft) !important;
-  color: var(--accent) !important;
   display: inline-flex;
   align-items: center;
 }
@@ -153,9 +115,9 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 6px 16px;
+  padding: 5px 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-app);
+  background: var(--bg-surface);
 }
 
 .attachments-strip-label {
@@ -163,9 +125,7 @@
   align-items: center;
   gap: 4px;
   font-size: var(--fs-xs);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: 600;
   color: var(--text-muted);
 }
 
@@ -179,9 +139,9 @@
 .attachment-chip {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   background: var(--bg-surface);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
@@ -198,8 +158,7 @@
 }
 
 .attachment-open-btn:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--bg-hover);
 }
 
 .att-name {
@@ -207,7 +166,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .att-size {
@@ -227,6 +186,6 @@
 }
 
 .attachment-del-btn:hover {
-  background: rgba(220, 38, 38, 0.12);
-  color: #dc2626;
+  background: var(--danger-soft);
+  color: var(--danger);
 }

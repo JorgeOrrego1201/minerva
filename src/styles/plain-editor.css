@@ -14,24 +14,18 @@
 }
 
 .note-style-card {
-  border: 1.5px solid var(--border-strong);
-  background: var(--bg-app);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   padding: 15px;
   display: flex;
   flex-direction: column;
   gap: 9px;
   cursor: pointer;
-  transition: border-color 0.16s, background 0.16s, transform 0.14s, box-shadow 0.16s;
+  transition: background 0.1s;
 }
 
-.note-style-card:hover,
-.note-style-card:focus-within {
-  border-color: var(--accent);
-  background: var(--bg-surface);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-sm);
-  outline: none;
+.note-style-card:hover {
+  background: var(--bg-hover);
 }
 
 .nsc-head {
@@ -41,32 +35,14 @@
 }
 
 .nsc-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-md);
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.nsc-icon-plain {
-  background: rgba(16, 185, 129, 0.14);
-  color: #047857;
-}
-
-[data-theme="dark"] .nsc-icon-plain {
-  color: #34d399;
-}
-
-.nsc-icon-rich {
-  background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--text-secondary);
 }
 
 .note-style-card h4 {
   margin: 0;
   font-size: var(--fs-md);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -107,7 +83,7 @@
 
 .nsc-badges span {
   font-size: var(--fs-xs);
-  font-weight: 600;
+  font-weight: 500;
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--bg-subtle);
@@ -122,7 +98,7 @@
   background: none;
   cursor: pointer;
   font-size: var(--fs-xs);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--accent);
   margin-top: 2px;
 }
@@ -139,9 +115,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 16px;
-  background: rgba(245, 158, 11, 0.12);
-  border-bottom: 1px solid rgba(245, 158, 11, 0.32);
+  padding: 6px 16px;
+  background: var(--yellow-soft);
   color: var(--text-primary);
   font-size: var(--fs-sm);
 }
@@ -154,29 +129,12 @@
 
 .note-mode-badge {
   flex-shrink: 0;
-  font-family: Consolas, "Courier New", monospace;
   font-size: var(--fs-xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 1px 5px;
+  line-height: 16px;
+  padding: 0 5px;
   border-radius: var(--radius-xs);
-  background: rgba(16, 185, 129, 0.13);
-  color: #065f46;
-  border: 1px solid rgba(16, 185, 129, 0.25);
-}
-
-[data-theme="dark"] .note-mode-badge {
-  color: #34d399;
-  background: rgba(52, 211, 153, 0.14);
-  border-color: rgba(52, 211, 153, 0.28);
-}
-
-.lock-inline {
-  display: inline-flex;
-  align-items: center;
-  color: #d97706;
-  margin-right: 4px;
-  vertical-align: -1px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
 }
 
 /* Advanced Find & Replace options (Aa, \b, .*) */
@@ -200,7 +158,7 @@
   color: var(--text-secondary);
   font-family: Consolas, "Courier New", monospace;
   font-size: var(--fs-xs);
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
@@ -211,23 +169,18 @@
 }
 
 .find-opt-btn.active {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .find-count.find-error {
-  color: #dc2626;
-  font-weight: 700;
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .status-pill-static {
-  font-family: Consolas, "Courier New", monospace;
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  padding: 2px 7px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-app);
-  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
 }
 
 /* Plain / Code Editor (Notepad++ style) */
@@ -244,31 +197,20 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 16px;
-  border-bottom: 1px solid var(--border-strong);
+  gap: 4px;
+  padding: 4px 16px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   background: var(--bg-toolbar);
-}
-
-.plain-toolbar .select-compact,
-.plain-toolbar .select-compact-xs {
-  background: var(--bg-subtle);
 }
 
 .plain-mode-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  color: #047857;
-  background: rgba(16, 185, 129, 0.12);
-  padding: 3px 8px;
-  border-radius: 999px;
-}
-
-[data-theme="dark"] .plain-mode-pill {
-  color: #34d399;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  padding: 0 6px 0 2px;
 }
 
 .plain-lang-select {
@@ -309,8 +251,6 @@
   min-width: 54px;
   flex-shrink: 0;
   padding: 14px 8px 28px 8px;
-  background: var(--bg-sidebar);
-  border-right: 1px solid var(--border);
   color: var(--text-muted);
   text-align: right;
   user-select: none;
@@ -327,9 +267,8 @@
 }
 
 .plain-gutter-line.active {
-  color: var(--accent);
-  background: var(--accent-soft);
-  font-weight: 700;
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .plain-stage {
@@ -391,12 +330,8 @@
 }
 
 .plain-textarea::selection {
-  background: rgba(37, 99, 235, 0.24);
+  background: rgba(35, 131, 226, 0.28);
   color: transparent;
-}
-
-[data-theme="dark"] .plain-textarea::selection {
-  background: rgba(96, 165, 250, 0.3);
 }
 
 /* Invisible whitespace glyphs in Plain mode */
@@ -406,48 +341,6 @@
   opacity: 0.42;
 }
 
-/* Light-theme syntax colors inside Plain Editor (override dark code-block hljs palette) */
-.plain-backdrop .hljs-comment,
-.plain-backdrop .hljs-quote { color: #64748b; font-style: italic; }
-.plain-backdrop .hljs-keyword,
-.plain-backdrop .hljs-selector-tag,
-.plain-backdrop .hljs-built_in { color: #7c3aed; font-weight: 600; }
-.plain-backdrop .hljs-string,
-.plain-backdrop .hljs-attr,
-.plain-backdrop .hljs-template-tag { color: #047857; }
-.plain-backdrop .hljs-number,
-.plain-backdrop .hljs-literal,
-.plain-backdrop .hljs-variable { color: #c2410c; }
-.plain-backdrop .hljs-title,
-.plain-backdrop .hljs-function,
-.plain-backdrop .hljs-section { color: #2563eb; }
-.plain-backdrop .hljs-type,
-.plain-backdrop .hljs-class { color: #b45309; }
-
-[data-theme="dark"] .plain-backdrop .hljs-comment,
-[data-theme="dark"] .plain-backdrop .hljs-quote { color: #94a3b8; }
-[data-theme="dark"] .plain-backdrop .hljs-keyword,
-[data-theme="dark"] .plain-backdrop .hljs-selector-tag,
-[data-theme="dark"] .plain-backdrop .hljs-built_in { color: #c084fc; font-weight: 600; }
-[data-theme="dark"] .plain-backdrop .hljs-string,
-[data-theme="dark"] .plain-backdrop .hljs-attr,
-[data-theme="dark"] .plain-backdrop .hljs-template-tag { color: #86efac; }
-[data-theme="dark"] .plain-backdrop .hljs-number,
-[data-theme="dark"] .plain-backdrop .hljs-literal,
-[data-theme="dark"] .plain-backdrop .hljs-variable { color: #fdba74; }
-[data-theme="dark"] .plain-backdrop .hljs-title,
-[data-theme="dark"] .plain-backdrop .hljs-function,
-[data-theme="dark"] .plain-backdrop .hljs-section { color: #60a5fa; }
-[data-theme="dark"] .plain-backdrop .hljs-type,
-[data-theme="dark"] .plain-backdrop .hljs-class { color: #fde047; }
-
 .plain-backdrop mark.minerva-find-match {
   color: inherit;
-  background: rgba(250, 204, 21, 0.42);
-  border-radius: 2px;
-}
-
-.plain-backdrop mark.minerva-find-match-active {
-  background: rgba(249, 115, 22, 0.55);
-  outline: 1px solid rgba(234, 88, 12, 0.85);
 }

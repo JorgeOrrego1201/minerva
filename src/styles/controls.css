@@ -16,124 +16,24 @@ select:focus-visible,
   pointer-events: none;
 }
 
-/* Sidebar secondary labeled actions (Plantillas / Importar) */
-.notes-secondary-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.btn-soft-sm {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
-  transition: background 0.14s, color 0.14s, border-color 0.14s;
-}
-
-.btn-soft-sm:hover {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  color: var(--accent);
-}
-
-/* Safe Folder Actions menu (replaces accidental red X overlay) */
-.folder-chip-wrap {
-  gap: 0;
-}
-
-.folder-more-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 22px;
-  margin-left: -2px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-muted);
-  opacity: 0;
-  cursor: pointer;
-  transition: opacity 0.14s, background 0.14s, color 0.14s;
-}
-
-.folder-chip-wrap:hover .folder-more-btn,
-.folder-more-btn:focus-visible {
-  opacity: 1;
-}
-
-.folder-more-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.folder-action-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  min-width: 158px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md);
-  padding: 4px;
-  z-index: 80;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.folder-action-menu button {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--fs-xs);
-  padding: 6px 8px;
-  border-radius: var(--radius-xs);
-  cursor: pointer;
-  text-align: left;
-}
-
-.folder-action-menu button:hover {
-  background: var(--bg-subtle);
-}
-
 /* Topbar Export Pill & Compact 2-Mode Export Popover */
 .btn-topbar-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 9px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-subtle);
+  border: none;
+  background: transparent;
   color: var(--text-primary);
-  font-size: var(--fs-xs);
-  font-weight: 600;
+  font-size: var(--fs-sm);
   font-family: inherit;
   cursor: pointer;
-  transition: background 0.14s, border-color 0.14s, color 0.14s;
 }
 
 .btn-topbar-pill:hover {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--bg-hover);
 }
 
 .btn-topbar-pill.is-busy {
@@ -161,7 +61,7 @@ select:focus-visible,
   background: transparent !important;
   color: var(--text-secondary) !important;
   font-size: var(--fs-xs) !important;
-  font-weight: 600;
+  font-weight: 500;
   text-align: center !important;
   padding: 5px 6px !important;
   border-radius: var(--radius-xs) !important;
@@ -201,13 +101,12 @@ select:focus-visible,
 }
 
 .exp-fmt-btn:hover {
-  background: var(--accent-soft) !important;
-  border-color: var(--accent) !important;
+  background: var(--bg-hover) !important;
 }
 
 .exp-fmt-ext {
   font-size: var(--fs-xs);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -244,21 +143,20 @@ select:focus-visible,
 }
 
 .minerva-find-match {
-  background: rgba(250, 204, 21, 0.36);
+  background: var(--mark);
   border-radius: 2px;
 }
 
 .minerva-find-match-active {
-  background: #f59e0b;
-  color: #ffffff;
+  background: var(--mark-active);
   border-radius: 2px;
-  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.65);
+  box-shadow: 0 0 0 1px var(--mark-active);
 }
 
 /* Save error state & Format Painter status pill */
 .save-status.save-error {
   color: var(--danger);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .save-retry-btn {
@@ -266,7 +164,7 @@ select:focus-visible,
   background: var(--danger-soft);
   color: var(--danger);
   font-size: var(--fs-xs);
-  font-weight: 600;
+  font-weight: 500;
   padding: 1px 7px;
   border-radius: var(--radius-xs);
   cursor: pointer;
@@ -281,7 +179,7 @@ select:focus-visible,
   background: var(--accent-soft);
   color: var(--accent);
   font-size: var(--fs-xs);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .fp-cancel-btn {
@@ -300,7 +198,7 @@ select:focus-visible,
   margin: 10px 0;
   border-radius: var(--radius-sm);
   overflow: hidden;
-  background: #0f172a;
+  background: var(--code-bg);
 }
 
 .code-block-node-wrap pre {
@@ -312,44 +210,45 @@ select:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 10px;
-  background: #1e293b;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  padding: 6px 10px 0;
 }
 
 .code-lang-select {
+  min-height: 24px;
   background: transparent;
-  color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: var(--text-secondary);
+  border: none;
   border-radius: var(--radius-xs);
+  font-family: inherit;
   font-size: var(--fs-xs);
-  padding: 2px 6px;
+  padding: 2px 4px;
   outline: none;
   cursor: pointer;
 }
 
 .code-lang-select option {
-  background: #0f172a;
-  color: #e2e8f0;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
 }
 
 .code-copy-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: 24px;
   border: none;
-  background: rgba(255, 255, 255, 0.08);
-  color: #cbd5e1;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
   font-size: var(--fs-xs);
   padding: 2px 8px;
   border-radius: var(--radius-xs);
   cursor: pointer;
-  transition: background 0.14s, color 0.14s;
 }
 
 .code-copy-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 /* Image delete button */
@@ -424,9 +323,7 @@ select:focus-visible,
 .help-section h4 {
   margin: 0 0 8px;
   font-size: var(--fs-xs);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-weight: 600;
   color: var(--text-muted);
 }
 
@@ -437,6 +334,11 @@ select:focus-visible,
   gap: 7px 14px;
   font-size: var(--fs-sm);
   color: var(--text-secondary);
+}
+
+.help-shortcuts-grid > .palette-kbd,
+.help-shortcuts-grid > span:has(kbd) {
+  justify-self: end;
 }
 
 .help-tips-list {
@@ -452,29 +354,17 @@ select:focus-visible,
   font-family: Consolas, monospace;
   font-size: var(--fs-xs);
   background: var(--bg-subtle);
-  color: var(--accent);
   padding: 1px 5px;
   border-radius: var(--radius-xs);
 }
 
-/* Note card drag & drop to folders + right-click context menu */
-.note-card.dragging {
-  opacity: 0.48;
-}
-
-.folder-chip.drop-target {
-  background: var(--accent-soft) !important;
-  border-color: var(--accent) !important;
-  color: var(--accent) !important;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
-}
-
+/* Right-click menu of a note */
 .note-context-menu {
   position: fixed;
   z-index: 220;
   min-width: 215px;
   background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
   padding: 5px;
@@ -506,12 +396,12 @@ select:focus-visible,
 }
 
 .note-context-menu button:hover {
-  background: var(--bg-subtle);
+  background: var(--bg-hover);
 }
 
 .note-context-menu button.selected {
   color: var(--accent);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .ctx-folder-list {

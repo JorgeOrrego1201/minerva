@@ -9,8 +9,8 @@
 }
 
 @media print {
-  .nav-rail,
-  .notes-sidebar,
+  .app-sidebar,
+  .page-head,
   .editor-topbar,
   .word-toolbar,
   .plain-toolbar,
