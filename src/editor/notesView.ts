@@ -60,7 +60,7 @@ import {
   manageChecklistItems,
   moveRichBlock,
 } from "./editorHelpers";
-import { PlainCodeEditor, getPlainLanguageBadge } from "./plainEditor";
+import { PlainCodeEditor } from "./plainEditor";
 import {
   plainTextToRichParagraphsHtml,
   plainTextToSafeHtml,
@@ -83,16 +83,13 @@ import type {
 import {
   escapeHtml,
   formatFullDateEs,
-  formatRelativeDateEs,
   formatEventTimeEs,
   pad2,
   parseLocalIso,
 } from "../utils/date";
-import { summarizeNote } from "../utils/noteSummary";
 import {
   batchExportDialog,
   confirmDialog,
-  folderDialog,
   newNoteStyleDialog,
   saveTemplateDialog,
   showExportSuccessToast,
@@ -102,6 +99,8 @@ import {
 import { NoteSaveQueue } from "./noteSaveQueue";
 import { notesShellHtml } from "./notesShell";
 import { OverflowBar } from "./overflowBar";
+import { FolderListController } from "./folderList";
+import { NotesListController } from "./notesList";
 import { Popovers } from "./popovers";
 import { ToolbarController } from "./toolbar";
 import { icons } from "../utils/icons";
@@ -142,17 +141,7 @@ interface NoteDraft {
 export class NotesView {
   private root: HTMLElement;
   private callbacks: NotesViewCallbacks;
-  private folders: Folder[] = [];
-  private notes: NoteSummary[] = [];
-  private allActiveNotesCache: NoteSummary[] = [];
-  private trashedNotes: NoteSummary[] = [];
-  /** Saves shown so far: a list requested before one of them is out of date. */
-  private shownSaves = 0;
-  private viewingTrash = false;
-  private selectedFolderId: string | null = null;
-  private selectedTag: string | null = null;
   private activeNote: Note | null = null;
-  private searchQuery = "";
   private editor: Editor | null = null;
   private plainEditor: PlainCodeEditor | null = null;
   private triggerMenus: EditorTriggerMenus | null = null;
@@ -161,6 +150,8 @@ export class NotesView {
   private commentsCtrl!: CommentsPanelController;
   private tabsSplitCtrl!: TabsSplitController;
   private attachmentsCtrl!: NoteAttachmentsController;
+  private folderList!: FolderListController;
+  private list!: NotesListController;
   private findBar!: FindBarController;
   private popovers!: Popovers;
   private toolbar!: ToolbarController;
@@ -172,17 +163,12 @@ export class NotesView {
   });
   private leavePromise: Promise<boolean> | null = null;
   private selectSeq = 0;
-  private searchTimer: number | null = null;
   private isHydrating = false;
   private isExporting = false;
   private exportMode: "quick" | "saveAs" = "quick";
   private sidebarCollapsed = false;
   private outlineOpen = false;
   private spellcheckEnabled = true;
-
-  // Organization: sorting & combined filters
-  private noteSortBy: "updated" | "created" | "title" | "mode" = "updated";
-  private noteQuickFilter: "all" | "rich" | "plain" | "tasks" | "encrypted" = "all";
 
   // Encryption session state (in-memory only, auto-locks after 5 min inactivity)
   private unlockedPasswords = new Map<string, string>();
@@ -200,14 +186,8 @@ export class NotesView {
   // DOM refs
   private layoutEl!: HTMLElement;
   private sidebarToggleBtns: HTMLButtonElement[] = [];
-  private folderListEl!: HTMLElement;
-  private tagsSectionEl!: HTMLElement;
-  private tagListEl!: HTMLElement;
-  private notesListEl!: HTMLElement;
-  private listHeadingEl!: HTMLElement;
   private emptyTrashBtnEl!: HTMLButtonElement;
   private trashToggleBtnEl!: HTMLButtonElement;
-  private searchInputEl!: HTMLInputElement;
   private editorPaneEl!: HTMLElement;
   private emptyStateEl!: HTMLElement;
   private trashBannerEl!: HTMLElement;
@@ -237,8 +217,6 @@ export class NotesView {
   private backlinksListEl!: HTMLElement;
   private checklistPillEl!: HTMLButtonElement;
   private checklistMenuEl!: HTMLElement;
-  private sortSelectEl!: HTMLSelectElement;
-  private filterSelectEl!: HTMLSelectElement;
   private editorScrollWrapEl!: HTMLElement;
   private editorPaperEl!: HTMLElement;
   private plainHostEl!: HTMLElement;
@@ -259,6 +237,7 @@ export class NotesView {
     this.root = root;
     this.callbacks = callbacks;
     this.renderShell();
+    this.initSidebar();
     this.initToolbar();
     this.initEditor();
     this.bindShellEvents();
@@ -316,13 +295,12 @@ export class NotesView {
   }
 
   public async load(): Promise<void> {
-    this.folders = await api.listFolders();
-    this.renderFolders();
-    await this.refreshNotes();
-    if (!this.activeNote && this.notes.length > 0) {
-      await this.selectNote(this.notes[0].id);
+    await this.folderList.load();
+    await this.list.refresh();
+    if (!this.activeNote && this.list.notes.length > 0) {
+      await this.selectNote(this.list.notes[0].id);
     } else if (this.activeNote) {
-      const pool = this.viewingTrash ? this.trashedNotes : this.notes;
+      const pool = this.list.shownPool();
       const stillExists = pool.find((n) => n.id === this.activeNote!.id);
       if (!stillExists && pool.length > 0) {
         await this.selectNote(pool[0].id);
@@ -412,11 +390,11 @@ export class NotesView {
     }
     if (!(await this.confirmLeaveActiveNote())) return;
 
-    if (this.viewingTrash) {
-      this.viewingTrash = false;
-      this.renderFolders();
+    if (this.list.viewingTrash) {
+      this.list.viewingTrash = false;
+      this.folderList.render();
     }
-    this.selectedTag = null;
+    this.list.selectedTag = null;
 
     const title = isBlank
       ? mode === "plain"
@@ -435,25 +413,25 @@ export class NotesView {
         : html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
     const note = await api.createNote({
-      folderId: this.selectedFolderId,
+      folderId: this.folderList.selectedId,
       title,
       contentHtml: html,
       contentPlain: plain,
       editorMode: mode,
       plainLanguage,
     });
-    await this.refreshNotes();
+    await this.list.refresh();
     await this.selectNote(note.id);
     this.titleInputEl.focus();
     this.titleInputEl.select();
   }
 
   public async createNoteFromMeetingEvent(ev: ReminderEvent): Promise<Note> {
-    if (this.viewingTrash) {
-      this.viewingTrash = false;
-      this.renderFolders();
+    if (this.list.viewingTrash) {
+      this.list.viewingTrash = false;
+      this.folderList.render();
     }
-    this.selectedTag = null;
+    this.list.selectedTag = null;
     const dt = parseLocalIso(ev.startAt);
     const dateLabel = formatFullDateEs(dt);
     const timeLabel = formatEventTimeEs(ev);
@@ -477,12 +455,12 @@ export class NotesView {
 
     const contentPlain = `Reunión: ${ev.title}. Fecha: ${dateLabel}. Horario: ${timeLabel}. ${ev.description || ""}`.trim();
     const note = await api.createNote({
-      folderId: this.selectedFolderId,
+      folderId: this.folderList.selectedId,
       title: `Reunión: ${ev.title}`,
       contentHtml,
       contentPlain,
     });
-    await this.refreshNotes();
+    await this.list.refresh();
     await this.selectNote(note.id);
     return note;
   }
@@ -502,7 +480,7 @@ export class NotesView {
     if (!(await this.flushPendingSave())) return;
     await openVersionHistoryModal(this.activeNote, async (restored) => {
       this.saves.reset();
-      await this.refreshNotes();
+      await this.list.refresh();
       await this.selectNote(restored.id);
     });
   }
@@ -513,18 +491,18 @@ export class NotesView {
       if (!picked) return;
       const imported = await api.importDocumentFile(picked);
       if (!(await this.confirmLeaveActiveNote())) return;
-      if (this.viewingTrash) {
-        this.viewingTrash = false;
-        this.renderFolders();
+      if (this.list.viewingTrash) {
+        this.list.viewingTrash = false;
+        this.folderList.render();
       }
-      this.selectedTag = null;
+      this.list.selectedTag = null;
       const created = await api.createNote({
-        folderId: this.selectedFolderId,
+        folderId: this.folderList.selectedId,
         title: imported.title || "Documento importado",
         contentHtml: sanitizeNoteHtml(imported.contentHtml),
         contentPlain: imported.contentPlain || "",
       });
-      await this.refreshNotes();
+      await this.list.refresh();
       await this.selectNote(created.id);
       showStatusToast(
         `Documento .${imported.sourceFormat} importado como "${created.title}"`,
@@ -537,7 +515,7 @@ export class NotesView {
 
   public async openBatchExport(): Promise<void> {
     if (this.isExporting) return;
-    const choice = await batchExportDialog(this.folders, this.selectedFolderId);
+    const choice = await batchExportDialog(this.folderList.folders, this.folderList.selectedId);
     if (!choice) return;
     this.setExportingState(true);
     showStatusToast("Exportando las notas. Puedes seguir usando Minerva.", "info");
@@ -587,37 +565,36 @@ export class NotesView {
     }
 
     if (!(await this.confirmLeaveActiveNote())) return;
-    this.viewingTrash = Boolean(existing.deletedAt);
-    this.selectedFolderId = null;
-    this.selectedTag = null;
-    this.searchQuery = "";
-    this.searchInputEl.value = "";
-    this.renderFolders();
-    await this.refreshNotes();
+    this.list.viewingTrash = Boolean(existing.deletedAt);
+    this.folderList.selectedId = null;
+    this.list.selectedTag = null;
+    this.list.clearSearch();
+    this.folderList.render();
+    await this.list.refresh();
     await this.selectNote(noteId);
   }
 
   private async createNoteWithTitle(title: string): Promise<void> {
     if (!(await this.confirmLeaveActiveNote())) return;
-    this.viewingTrash = false;
-    this.selectedTag = null;
+    this.list.viewingTrash = false;
+    this.list.selectedTag = null;
     const created = await api.createNote({
-      folderId: this.selectedFolderId,
+      folderId: this.folderList.selectedId,
       title: title || "Nueva nota",
       contentHtml: "<p></p>",
       contentPlain: "",
     });
-    await this.refreshNotes();
+    await this.list.refresh();
     await this.selectNote(created.id);
     showStatusToast(`Nota "${created.title}" creada`, "success");
   }
 
   public getAllNotes(): NoteSummary[] {
-    return this.allActiveNotesCache.length > 0 ? this.allActiveNotesCache : this.notes;
+    return this.list.allNotes;
   }
 
   public getAllFolders(): Folder[] {
-    return this.folders;
+    return this.folderList.folders;
   }
 
   public toggleSidebar(forceState?: boolean): void {
@@ -839,14 +816,8 @@ export class NotesView {
     this.sidebarToggleBtns = Array.from(
       this.root.querySelectorAll<HTMLButtonElement>("[data-toggle-notes-sidebar]")
     );
-    this.folderListEl = this.root.querySelector("#folder-list")!;
-    this.tagsSectionEl = this.root.querySelector("#tags-section")!;
-    this.tagListEl = this.root.querySelector("#tag-list")!;
-    this.notesListEl = this.root.querySelector("#notes-list")!;
-    this.listHeadingEl = this.root.querySelector("#notes-list-heading")!;
     this.emptyTrashBtnEl = this.root.querySelector("#btn-empty-trash")!;
     this.trashToggleBtnEl = this.root.querySelector("#btn-toggle-trash")!;
-    this.searchInputEl = this.root.querySelector("#notes-search-input")!;
     this.editorPaneEl = this.root.querySelector("#editor-pane")!;
     this.emptyStateEl = this.root.querySelector("#editor-empty-state")!;
     this.trashBannerEl = this.root.querySelector("#trash-banner")!;
@@ -876,8 +847,6 @@ export class NotesView {
     this.backlinksListEl = this.root.querySelector("#backlinks-list")!;
     this.checklistPillEl = this.root.querySelector("#btn-checklist-progress")!;
     this.checklistMenuEl = this.root.querySelector("#checklist-popover")!;
-    this.sortSelectEl = this.root.querySelector("#notes-sort-select")!;
-    this.filterSelectEl = this.root.querySelector("#notes-filter-select")!;
     this.editorScrollWrapEl = this.root.querySelector("#editor-scroll-wrap")!;
     this.editorPaperEl = this.root.querySelector("#editor-paper")!;
     this.plainHostEl = this.root.querySelector("#plain-editor-host")!;
@@ -893,6 +862,34 @@ export class NotesView {
     this.linkBarEl = this.root.querySelector("#link-context-bar")!;
     this.imageFileInputEl = this.root.querySelector("#note-image-file-input")!;
 
+  }
+
+  private initSidebar(): void {
+    this.folderList = new FolderListController(this.root, {
+      isViewingTrash: () => this.list.viewingTrash,
+      onTrashLeft: () => (this.list.viewingTrash = false),
+      getActiveFolderId: () => this.activeNote?.folderId,
+      onMoveNote: (noteId, folderId) => this.moveNoteToFolder(noteId, folderId),
+      refreshNotes: () => this.list.refresh(),
+      renderNotes: () => this.list.render(),
+    });
+    this.list = new NotesListController(this.root, {
+      getFolders: () => this.folderList.folders,
+      getSelectedFolderId: () => this.folderList.selectedId,
+      getActiveNoteId: () => this.activeNote?.id ?? null,
+      onSelectNote: (noteId) => this.selectNote(noteId),
+      onContextMenu: (note, x, y) => this.openNoteContextMenu(note, x, y),
+      onTrashLeft: () => this.folderList.render(),
+      onRefreshed: () => {
+        this.tabsSplitCtrl.renderTabs();
+        void this.renderBacklinks();
+        void this.tabsSplitCtrl.refreshSplit();
+      },
+      onSavedShown: (noteId, titleChanged) => this.tabsSplitCtrl.noteSaved(noteId, titleChanged),
+    });
+    this.root
+      .querySelector("#notes-list")!
+      .addEventListener("scroll", () => this.closeNoteContextMenu());
   }
 
   private initToolbar(): void {
@@ -1196,7 +1193,7 @@ export class NotesView {
 
     this.triggerMenus = new EditorTriggerMenus(this.editor, {
       getNotes: () => this.getAllNotes(),
-      getTags: () => this.collectAllTags(),
+      getTags: () => this.list.collectAllTags(),
       getEvents: () => this.callbacks.onGetEvents?.() ?? [],
       onTriggerImageUpload: () => {
         this.imageFileInputEl.value = "";
@@ -1238,7 +1235,7 @@ export class NotesView {
       this.splitBodyEl,
       this.splitBtnEl,
       {
-        getAllActiveNotes: () => this.allActiveNotesCache,
+        getAllActiveNotes: () => this.list.allNotes,
         getActiveNoteId: () => this.activeNote?.id ?? null,
         isViewVisible: () => !this.root.classList.contains("hidden"),
         onSelectNote: (noteId) => this.selectNote(noteId),
@@ -1262,7 +1259,7 @@ export class NotesView {
   private async createAndLinkNote(title: string): Promise<void> {
     if (!this.editor) return;
     const created = await api.createNote({
-      folderId: this.selectedFolderId,
+      folderId: this.folderList.selectedId,
       title,
       contentHtml: "<p></p>",
       contentPlain: "",
@@ -1275,7 +1272,7 @@ export class NotesView {
         `<a href="minerva-note://${created.id}" class="notacal-link minerva-wiki-link">[[${safeTitle}]]</a> `
       )
       .run();
-    await this.refreshNotes();
+    await this.list.refresh();
     showStatusToast(`Nota "${created.title}" creada y enlazada`, "success");
   }
 
@@ -1324,21 +1321,6 @@ export class NotesView {
       this.openGlobalSearch();
     });
 
-    // Sort & combined quick filters
-    this.sortSelectEl.addEventListener("change", () => {
-      this.noteSortBy = this.sortSelectEl.value as "updated" | "created" | "title" | "mode";
-      this.renderNotesList();
-    });
-    this.filterSelectEl.addEventListener("change", () => {
-      this.noteQuickFilter = this.filterSelectEl.value as
-        | "all"
-        | "rich"
-        | "plain"
-        | "tasks"
-        | "encrypted";
-      this.renderNotesList();
-    });
-
     // Encrypted gate unlock & session re-lock / remove encryption
     this.root
       .querySelector<HTMLFormElement>("#encrypted-gate-form")!
@@ -1383,13 +1365,6 @@ export class NotesView {
       void this.saves.flush();
     });
 
-    // Clear tag filter
-    this.root.querySelector("#btn-clear-tag")!.addEventListener("click", () => {
-      this.selectedTag = null;
-      this.renderTags();
-      this.renderNotesList();
-    });
-
     // Zoom & Page Width controls
     this.root.querySelector("#btn-zoom-out")!.addEventListener("click", () => this.adjustZoom(-10));
     this.root.querySelector("#btn-zoom-in")!.addEventListener("click", () => this.adjustZoom(10));
@@ -1412,29 +1387,13 @@ export class NotesView {
       }
     });
 
-    this.searchInputEl.addEventListener("input", () => {
-      this.searchQuery = this.searchInputEl.value;
-      if (this.viewingTrash) {
-        this.viewingTrash = false;
-        this.renderFolders();
-      }
-      if (this.searchTimer) window.clearTimeout(this.searchTimer);
-      this.searchTimer = window.setTimeout(() => void this.refreshNotes(), 180);
-    });
-
-    this.root
-      .querySelector("#btn-add-folder")!
-      .addEventListener("click", () => void this.promptCreateFolder());
-
-    this.bindNotesList();
-
     // Trash controls
     this.trashToggleBtnEl.addEventListener("click", async () => {
       if (!(await this.confirmLeaveActiveNote())) return;
-      this.viewingTrash = !this.viewingTrash;
-      this.renderFolders();
-      await this.refreshNotes();
-      const pool = this.viewingTrash ? this.trashedNotes : this.notes;
+      this.list.viewingTrash = !this.list.viewingTrash;
+      this.folderList.render();
+      await this.list.refresh();
+      const pool = this.list.shownPool();
       if (pool.length > 0) {
         await this.selectNote(pool[0].id);
       } else {
@@ -1444,17 +1403,17 @@ export class NotesView {
     });
 
     this.emptyTrashBtnEl.addEventListener("click", async () => {
-      if (this.trashedNotes.length === 0) return;
+      if (this.list.trashedNotes.length === 0) return;
       const ok = await confirmDialog({
         title: "Vaciar papelera",
-        message: `¿Eliminar definitivamente las ${this.trashedNotes.length} notas en la papelera? Esta acción no se puede deshacer.`,
+        message: `¿Eliminar definitivamente las ${this.list.trashedNotes.length} notas en la papelera? Esta acción no se puede deshacer.`,
         confirmText: "Vaciar papelera",
         danger: true,
       });
       if (!ok) return;
       await api.emptyTrash();
       this.closeActiveNote();
-      await this.refreshNotes();
+      await this.list.refresh();
       this.updateEditorVisibility();
       showStatusToast("Papelera vaciada", "info");
     });
@@ -1463,9 +1422,9 @@ export class NotesView {
       if (!this.activeNote) return;
       const id = this.activeNote.id;
       await api.restoreNote(id);
-      this.viewingTrash = false;
-      this.renderFolders();
-      await this.refreshNotes();
+      this.list.viewingTrash = false;
+      this.folderList.render();
+      await this.list.refresh();
       await this.selectNote(id);
       showStatusToast("Nota restaurada correctamente", "success");
     });
@@ -1482,9 +1441,9 @@ export class NotesView {
       const id = this.activeNote.id;
       this.closeActiveNote();
       await api.purgeNote(id);
-      await this.refreshNotes();
-      if (this.trashedNotes.length > 0) {
-        await this.selectNote(this.trashedNotes[0].id);
+      await this.list.refresh();
+      if (this.list.trashedNotes.length > 0) {
+        await this.selectNote(this.list.trashedNotes[0].id);
       } else {
         this.updateEditorVisibility();
       }
@@ -1509,7 +1468,7 @@ export class NotesView {
         this.activeNote.isPinned = updated.isPinned;
         this.pinBtnEl.classList.toggle("active", updated.isPinned);
       }
-      await this.refreshNotes();
+      await this.list.refresh();
     });
 
     const handleToggleLock = async () => {
@@ -1518,7 +1477,7 @@ export class NotesView {
       const updated = await api.toggleLockNote(this.activeNote.id);
       this.activeNote = updated;
       this.applyActiveNoteModeAndLock();
-      await this.refreshNotes();
+      await this.list.refresh();
       showStatusToast(
         updated.isLocked
           ? "Nota bloqueada en modo solo lectura"
@@ -1670,7 +1629,6 @@ export class NotesView {
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") this.closeNoteContextMenu();
     });
-    this.notesListEl.addEventListener("scroll", () => this.closeNoteContextMenu());
   }
 
   private closeNoteContextMenu(): void {
@@ -1680,9 +1638,9 @@ export class NotesView {
   private async moveNoteToFolder(noteId: string, targetFolderId: string | null): Promise<void> {
     const prevFolderId = await this.applyNoteFolder(noteId, targetFolderId);
     if (prevFolderId === undefined) return;
-    const title = this.allActiveNotesCache.find((n) => n.id === noteId)?.title || "Sin título";
+    const title = this.list.allNotes.find((n) => n.id === noteId)?.title || "Sin título";
     const folderName = targetFolderId
-      ? this.folders.find((f) => f.id === targetFolderId)?.name ?? "la carpeta"
+      ? this.folderList.folders.find((f) => f.id === targetFolderId)?.name ?? "la carpeta"
       : "Sin carpeta";
     showStatusToast(`"${title}" movida a ${folderName}`, "success", {
       actionLabel: "Deshacer",
@@ -1718,7 +1676,7 @@ export class NotesView {
       showStatusToast(`No se pudo mover la nota: ${err}`, "error");
       return undefined;
     }
-    await this.refreshNotes();
+    await this.list.refresh();
     return prevFolderId;
   }
 
@@ -1737,7 +1695,7 @@ export class NotesView {
     } else {
       const folderTargets = [
         `<button type="button" data-ctx-folder="" class="${note.folderId === null ? "selected" : ""}"><span>Sin carpeta</span>${note.folderId === null ? icons.check(12) : ""}</button>`,
-        ...this.folders.map(
+        ...this.folderList.folders.map(
           (f) => `
             <button type="button" data-ctx-folder="${f.id}" class="${note.folderId === f.id ? "selected" : ""}">
               <span class="dd-row-left"><span class="dot" style="background:${escapeHtml(f.color)}"></span><span>${escapeHtml(f.name)}</span></span>
@@ -1789,7 +1747,7 @@ export class NotesView {
             this.activeNote.isPinned = updated.isPinned;
             this.pinBtnEl.classList.toggle("active", updated.isPinned);
           }
-          await this.refreshNotes();
+          await this.list.refresh();
         } else if (act === "duplicate") {
           const src = await api.getNote(note.id);
           if (!src) return;
@@ -1805,7 +1763,7 @@ export class NotesView {
             editorMode: src.editorMode,
             plainLanguage: src.plainLanguage,
           });
-          await this.refreshNotes();
+          await this.list.refresh();
           await this.selectNote(copy.id);
           showStatusToast("Nota duplicada", "success");
         } else if (act === "export-docx" || act === "export-pdf") {
@@ -1838,9 +1796,9 @@ export class NotesView {
             this.closeActiveNote();
           }
           await api.deleteNote(note.id);
-          await this.refreshNotes();
-          if (!this.activeNote && this.notes.length > 0) {
-            await this.selectNote(this.notes[0].id);
+          await this.list.refresh();
+          if (!this.activeNote && this.list.notes.length > 0) {
+            await this.selectNote(this.list.notes[0].id);
           } else if (!this.activeNote) {
             this.updateEditorVisibility();
           }
@@ -1849,9 +1807,9 @@ export class NotesView {
             onAction: () => {
               void (async () => {
                 await api.restoreNote(note.id);
-                this.viewingTrash = false;
-                this.renderFolders();
-                await this.refreshNotes();
+                this.list.viewingTrash = false;
+                this.folderList.render();
+                await this.list.refresh();
                 await this.selectNote(note.id);
                 showStatusToast("Nota restaurada", "success");
               })();
@@ -1859,9 +1817,9 @@ export class NotesView {
           });
         } else if (act === "restore") {
           await api.restoreNote(note.id);
-          this.viewingTrash = false;
-          this.renderFolders();
-          await this.refreshNotes();
+          this.list.viewingTrash = false;
+          this.folderList.render();
+          await this.list.refresh();
           await this.selectNote(note.id);
           showStatusToast("Nota restaurada correctamente", "success");
         } else if (act === "purge") {
@@ -1874,9 +1832,9 @@ export class NotesView {
           if (!ok) return;
           if (this.activeNote?.id === note.id) this.closeActiveNote();
           await api.purgeNote(note.id);
-          await this.refreshNotes();
-          if (!this.activeNote && this.trashedNotes.length > 0) {
-            await this.selectNote(this.trashedNotes[0].id);
+          await this.list.refresh();
+          if (!this.activeNote && this.list.trashedNotes.length > 0) {
+            await this.selectNote(this.list.trashedNotes[0].id);
           } else if (!this.activeNote) {
             this.updateEditorVisibility();
           }
@@ -1961,7 +1919,7 @@ export class NotesView {
       return false;
     }
     this.saves.reset();
-    await this.refreshNotes();
+    await this.list.refresh();
     await this.selectNote(draft.id);
     return true;
   }
@@ -1988,7 +1946,7 @@ export class NotesView {
       editorMode: this.activeNote.editorMode,
       plainLanguage: this.activeNote.plainLanguage,
     });
-    await this.refreshNotes();
+    await this.list.refresh();
     await this.selectNote(copy.id);
     showStatusToast("Nota duplicada", "success");
   }
@@ -1997,7 +1955,7 @@ export class NotesView {
     if (!(await this.confirmLeaveActiveNote())) return;
     try {
       const copy = await api.duplicateEncryptedNote(id);
-      await this.refreshNotes();
+      await this.list.refresh();
       await this.selectNote(copy.id);
       showStatusToast("Nota duplicada. La copia se abre con la misma contraseña.", "success");
     } catch (err) {
@@ -2023,9 +1981,9 @@ export class NotesView {
     const deletedTitle = this.activeNote.title || "Sin título";
     this.closeActiveNote();
     await api.deleteNote(toDelete);
-    await this.refreshNotes();
-    if (this.notes.length > 0) {
-      await this.selectNote(this.notes[0].id);
+    await this.list.refresh();
+    if (this.list.notes.length > 0) {
+      await this.selectNote(this.list.notes[0].id);
     } else {
       this.updateEditorVisibility();
     }
@@ -2034,437 +1992,14 @@ export class NotesView {
       onAction: () => {
         void (async () => {
           await api.restoreNote(toDelete);
-          this.viewingTrash = false;
-          this.renderFolders();
-          await this.refreshNotes();
+          this.list.viewingTrash = false;
+          this.folderList.render();
+          await this.list.refresh();
           await this.selectNote(toDelete);
           showStatusToast("Nota restaurada", "success");
         })();
       },
     });
-  }
-
-  private buildHierarchicalFolders(): Array<{ folder: Folder; depth: number }> {
-    const byParent = new Map<string | null, Folder[]>();
-    const validIds = new Set(this.folders.map((f) => f.id));
-    for (const f of this.folders) {
-      const pid = f.parentId && validIds.has(f.parentId) ? f.parentId : null;
-      const list = byParent.get(pid) ?? [];
-      list.push(f);
-      byParent.set(pid, list);
-    }
-    const ordered: Array<{ folder: Folder; depth: number }> = [];
-    const visited = new Set<string>();
-    const walk = (pid: string | null, depth: number) => {
-      for (const f of byParent.get(pid) ?? []) {
-        if (visited.has(f.id)) continue;
-        visited.add(f.id);
-        ordered.push({ folder: f, depth });
-        walk(f.id, Math.min(2, depth + 1));
-      }
-    };
-    walk(null, 0);
-    return ordered;
-  }
-
-  private renderFolders(): void {
-    this.trashToggleBtnEl.classList.toggle("active", this.viewingTrash);
-    const tree = this.buildHierarchicalFolders();
-    const chips: string[] = [
-      `<button class="folder-chip ${!this.viewingTrash && this.selectedFolderId === null ? "active" : ""}" data-folder="">Todas</button>`,
-      ...tree.map(
-        ({ folder: f, depth }) => `
-          <div class="folder-chip-wrap ${depth > 0 ? `folder-depth-${depth}` : ""}">
-            <button class="folder-chip ${!this.viewingTrash && this.selectedFolderId === f.id ? "active" : ""}" data-folder="${f.id}">
-              ${depth > 0 ? `<span class="folder-branch-glyph">↳</span>` : ""}
-              <span class="dot" style="background:${escapeHtml(f.color)}"></span>
-              <span>${escapeHtml(f.name)}</span>
-            </button>
-            <button type="button" class="folder-more-btn" data-folder-menu="${f.id}" title="Opciones de carpeta">${icons.moreHorizontal(15)}</button>
-            <div class="folder-action-menu hidden" data-folder-popover="${f.id}">
-              <button type="button" data-edit-folder="${f.id}">${icons.edit(12)} <span>Renombrar / subcarpeta</span></button>
-              <button type="button" class="danger-link" data-del-folder="${f.id}">${icons.trash(12)} <span>Eliminar</span></button>
-            </div>
-          </div>`
-      ),
-    ];
-    this.folderListEl.innerHTML = chips.join("");
-
-    this.folderListEl.querySelectorAll<HTMLButtonElement>("[data-folder]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        this.viewingTrash = false;
-        this.selectedFolderId = btn.dataset.folder || null;
-        this.renderFolders();
-        await this.refreshNotes();
-      });
-
-      btn.addEventListener("dragover", (e) => {
-        if (!e.dataTransfer?.types.includes("application/x-minerva-note")) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        btn.classList.add("drop-target");
-      });
-      btn.addEventListener("dragleave", () => {
-        btn.classList.remove("drop-target");
-      });
-      btn.addEventListener("drop", (e) => {
-        btn.classList.remove("drop-target");
-        const noteId = e.dataTransfer?.getData("application/x-minerva-note");
-        if (!noteId) return;
-        e.preventDefault();
-        const targetFolderId = btn.dataset.folder || null;
-        void this.moveNoteToFolder(noteId, targetFolderId);
-      });
-    });
-
-    this.folderListEl.querySelectorAll<HTMLButtonElement>("[data-folder-menu]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const id = btn.dataset.folderMenu!;
-        const menu = this.folderListEl.querySelector<HTMLElement>(`[data-folder-popover="${id}"]`)!;
-        const willOpen = menu.classList.contains("hidden");
-        this.folderListEl
-          .querySelectorAll(".folder-action-menu")
-          .forEach((m) => m.classList.add("hidden"));
-        menu.classList.toggle("hidden", !willOpen);
-      });
-    });
-
-    this.folderListEl.querySelectorAll<HTMLButtonElement>("[data-edit-folder]").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const id = btn.dataset.editFolder!;
-        const f = this.folders.find((x) => x.id === id);
-        if (!f) return;
-        const res = await folderDialog(
-          { id: f.id, name: f.name, color: f.color, parentId: f.parentId },
-          this.folders
-        );
-        if (!res) return;
-        try {
-          await api.updateFolder(id, res.name, res.color, res.parentId);
-          this.folders = await api.listFolders();
-          this.renderFolders();
-          this.renderNotesList();
-          showStatusToast(`Carpeta actualizada a "${res.name}"`, "success");
-        } catch (err) {
-          showStatusToast(String(err), "error");
-        }
-      });
-    });
-
-    this.folderListEl.querySelectorAll<HTMLButtonElement>("[data-del-folder]").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const id = btn.dataset.delFolder!;
-        const f = this.folders.find((x) => x.id === id);
-        if (!f) return;
-        const ok = await confirmDialog({
-          title: "Eliminar carpeta",
-          message: `¿Eliminar la carpeta "${f.name}"? Las notas que contiene se conservarán en "Todas".`,
-          confirmText: "Eliminar carpeta",
-          danger: true,
-        });
-        if (!ok) return;
-        await api.deleteFolder(id);
-        if (this.selectedFolderId === id) this.selectedFolderId = null;
-        this.folders = await api.listFolders();
-        this.renderFolders();
-        await this.refreshNotes();
-        showStatusToast(`Carpeta "${f.name}" eliminada`, "info");
-      });
-    });
-
-    const currentFolder = this.activeNote?.folderId ?? "";
-    this.folderSelectEl.innerHTML = [
-      `<option value="">Sin carpeta</option>`,
-      ...tree.map(
-        ({ folder: f, depth }) =>
-          `<option value="${f.id}" ${currentFolder === f.id ? "selected" : ""}>${
-            depth > 0 ? "— ".repeat(depth) : ""
-          }${escapeHtml(f.name)}</option>`
-      ),
-    ].join("");
-  }
-
-  private collectAllTags(): string[] {
-    const counts = new Map<string, number>();
-    for (const n of this.allActiveNotesCache) {
-      for (const t of n.tags) {
-        counts.set(t, (counts.get(t) ?? 0) + 1);
-      }
-    }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([tag]) => tag);
-  }
-
-  private renderTags(): void {
-    const tags = this.collectAllTags();
-    this.tagsSectionEl.classList.toggle("hidden", tags.length === 0 || this.viewingTrash);
-    this.root
-      .querySelector("#btn-clear-tag")!
-      .classList.toggle("hidden", !this.selectedTag);
-
-    if (tags.length === 0) {
-      this.tagListEl.innerHTML = "";
-      return;
-    }
-
-    this.tagListEl.innerHTML = tags
-      .slice(0, 14)
-      .map(
-        (t) =>
-          `<button type="button" class="tag-chip ${this.selectedTag === t ? "active" : ""}" data-tag-filter="${escapeHtml(t)}">#${escapeHtml(t)}</button>`
-      )
-      .join("");
-
-    this.tagListEl.querySelectorAll<HTMLButtonElement>("[data-tag-filter]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const tag = btn.dataset.tagFilter!;
-        this.selectedTag = this.selectedTag === tag ? null : tag;
-        this.renderTags();
-        this.renderNotesList();
-      });
-    });
-  }
-
-  private async promptCreateFolder(): Promise<void> {
-    const res = await folderDialog(
-      { name: "", color: "#2563EB", parentId: this.selectedFolderId },
-      this.folders
-    );
-    if (!res) return;
-    try {
-      await api.createFolder(res.name, res.color, res.parentId);
-      this.folders = await api.listFolders();
-      this.renderFolders();
-      showStatusToast(`Carpeta "${res.name}" creada`, "success");
-    } catch (err) {
-      showStatusToast(String(err), "error");
-    }
-  }
-
-  private async refreshNotes(): Promise<void> {
-    const cleanQuery = this.searchQuery.trim();
-    const isTagSearch = cleanQuery.startsWith("#") && cleanQuery.length > 1;
-    const ftsParam = isTagSearch ? null : cleanQuery || null;
-
-    const savesBefore = this.shownSaves;
-    const [activeList, allActive, trashedList] = await Promise.all([
-      api.listNotes(this.selectedFolderId, ftsParam),
-      this.selectedFolderId || ftsParam ? api.listNotes(null, null) : Promise.resolve(null),
-      api.listTrashedNotes(),
-    ]);
-
-    if (this.shownSaves !== savesBefore) return this.refreshNotes();
-
-    const tagQuery = cleanQuery.slice(1).toLocaleLowerCase("es-ES");
-    this.notes = isTagSearch
-      ? activeList.filter((n) => n.tags.some((t) => t.includes(tagQuery)))
-      : activeList;
-    this.allActiveNotesCache = allActive ?? activeList;
-    this.trashedNotes = trashedList;
-
-    const badge = this.root.querySelector("#trash-count-badge");
-    if (badge) badge.textContent = String(this.trashedNotes.length);
-
-    this.listHeadingEl.textContent = this.viewingTrash
-      ? "Papelera"
-      : this.selectedTag
-        ? `Notas · #${this.selectedTag}`
-        : "Notas";
-    this.emptyTrashBtnEl.classList.toggle(
-      "hidden",
-      !this.viewingTrash || this.trashedNotes.length === 0
-    );
-
-    this.renderTags();
-    this.renderNotesList();
-    this.tabsSplitCtrl?.renderTabs();
-    void this.renderBacklinks();
-    void this.tabsSplitCtrl?.refreshSplit();
-  }
-
-  /** Updates only the saved note: reading and drawing every note again would interrupt typing. */
-  private async showSavedNote(saved: Note): Promise<void> {
-    const cached = this.allActiveNotesCache.find((n) => n.id === saved.id);
-    if (!cached || this.viewingTrash || this.searchQuery.trim()) return this.refreshNotes();
-    this.shownSaves++;
-
-    // Folder, pin and lock have their own commands and may have changed during the write
-    const { folderId, isPinned, isLocked } = cached;
-    const summary = { ...summarizeNote(saved), folderId, isPinned, isLocked };
-    const update = (list: NoteSummary[]) => list.map((n) => (n.id === saved.id ? summary : n));
-    this.notes = update(this.notes);
-    this.allActiveNotesCache = update(this.allActiveNotesCache).sort(
-      (a, b) => Number(b.isPinned) - Number(a.isPinned) || b.updatedAt.localeCompare(a.updatedAt)
-    );
-
-    if (cached.tags.join() !== summary.tags.join()) this.renderTags();
-    this.updateNoteCard(saved.id);
-    this.tabsSplitCtrl?.noteSaved(saved.id, cached.title !== summary.title);
-  }
-
-  /** Draws one card again, in the position it has now. */
-  private updateNoteCard(noteId: string): void {
-    const items = this.visibleNotes();
-    const index = items.findIndex((n) => n.id === noteId);
-    const old = this.findNoteCard(noteId);
-    if (index < 0 && !old) return;
-    if (index < 0 || !old) return this.renderNotesList();
-
-    const hadFocus = old === document.activeElement;
-    const next = this.notesListEl.children[index];
-    const holder = document.createElement("template");
-    holder.innerHTML = this.noteCardHtml(items[index]).trim();
-    const card = holder.content.firstElementChild as HTMLElement;
-    if (next === old) {
-      old.replaceWith(card);
-    } else {
-      old.remove();
-      this.notesListEl.insertBefore(card, this.notesListEl.children[index] ?? null);
-    }
-    if (hadFocus) card.focus({ preventScroll: true });
-  }
-
-  private findNoteCard(noteId: string): HTMLElement | null {
-    return this.notesListEl.querySelector<HTMLElement>(`[data-note-id="${noteId}"]`);
-  }
-
-  private markActiveCard(): void {
-    this.notesListEl.querySelector(".note-card.active")?.classList.remove("active");
-    if (this.activeNote) this.findNoteCard(this.activeNote.id)?.classList.add("active");
-  }
-
-  /** Notes of the current view, with its filters and order. */
-  private visibleNotes(): NoteSummary[] {
-    let items = [...(this.viewingTrash ? this.trashedNotes : this.notes)];
-    if (!this.viewingTrash && this.selectedTag) {
-      items = items.filter((n) => n.tags.includes(this.selectedTag!));
-    }
-
-    if (!this.viewingTrash && this.noteQuickFilter !== "all") {
-      items = items.filter((n) => {
-        switch (this.noteQuickFilter) {
-          case "rich":
-            return n.editorMode !== "plain";
-          case "plain":
-            return n.editorMode === "plain";
-          case "tasks":
-            return n.hasTasks;
-          case "encrypted":
-            return n.isEncrypted;
-          default:
-            return true;
-        }
-      });
-    }
-
-    if (!this.viewingTrash) {
-      items.sort((a, b) => {
-        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-        switch (this.noteSortBy) {
-          case "created":
-            return b.createdAt.localeCompare(a.createdAt);
-          case "title":
-            return (a.title || "").localeCompare(b.title || "", "es", { sensitivity: "base" });
-          case "mode":
-            if (a.editorMode !== b.editorMode) return a.editorMode === "plain" ? 1 : -1;
-            return b.updatedAt.localeCompare(a.updatedAt);
-          default:
-            return b.updatedAt.localeCompare(a.updatedAt);
-        }
-      });
-    }
-
-    return items;
-  }
-
-  private renderNotesList(): void {
-    const items = this.visibleNotes();
-    if (items.length === 0) {
-      this.notesListEl.innerHTML = `<div class="list-empty">${
-        this.viewingTrash
-          ? "La papelera está vacía."
-          : `No hay notas ${this.searchQuery || this.selectedTag || this.noteQuickFilter !== "all" ? "que coincidan" : "en esta vista"}.`
-      }</div>`;
-      return;
-    }
-
-    this.notesListEl.innerHTML = items.map((n) => this.noteCardHtml(n)).join("");
-  }
-
-  private noteCardHtml(n: NoteSummary): string {
-    const active = this.activeNote?.id === n.id;
-    const folder = n.folderId ? this.folders.find((f) => f.id === n.folderId) : null;
-    const snippet = n.isEncrypted
-      ? "Contenido cifrado — haz clic para desbloquear"
-      : (n.excerpt || "Sin contenido").slice(0, 88);
-    const noteTags = n.tags.slice(0, 3);
-    const modeBadge = n.isEncrypted
-      ? `<span class="note-mode-badge note-enc-badge" title="Nota cifrada (Argon2id + AES-256-GCM)">${icons.shieldLock(10)}</span>`
-      : n.editorMode === "plain"
-        ? `<span class="note-mode-badge" title="Nota en Estilo Básico (${escapeHtml(n.plainLanguage)})">${escapeHtml(getPlainLanguageBadge(n.plainLanguage))}</span>`
-        : "";
-    const lockIcon =
-      n.isLocked && !n.isEncrypted
-        ? `<span class="lock-inline" title="Solo lectura">${icons.lock(11)}</span>`
-        : "";
-    return `
-      <div class="note-card ${active ? "active" : ""} ${n.deletedAt ? "trashed-card" : ""}" data-note-id="${n.id}" draggable="${!n.deletedAt}" tabindex="0" role="button">
-        <div class="note-card-top">
-          <span class="note-card-title">${n.isPinned ? `<span class="pin-inline">${icons.pin(12)}</span>` : ""}${lockIcon}${escapeHtml(n.title || "Sin título")}</span>
-          ${modeBadge}
-        </div>
-        <p class="note-card-snippet">${escapeHtml(snippet)}</p>
-        ${
-          noteTags.length > 0
-            ? `<div class="note-card-tags">${noteTags.map((t) => `<span class="mini-hash-tag">#${escapeHtml(t)}</span>`).join("")}</div>`
-            : ""
-        }
-        <div class="note-card-meta">
-          ${folder ? `<span class="mini-tag"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(folder.name)}</span>` : "<span></span>"}
-          <span class="note-date">${escapeHtml(formatRelativeDateEs(n.deletedAt ?? n.updatedAt))}</span>
-        </div>
-      </div>
-    `;
-  }
-
-  /** One listener for all the cards, so that a single one can be drawn again. */
-  private bindNotesList(): void {
-    const list = this.notesListEl;
-    const cardOf = (e: Event) => (e.target as Element).closest<HTMLElement>("[data-note-id]");
-    list.addEventListener("click", (e) => {
-      const card = cardOf(e);
-      if (card) void this.selectNote(card.dataset.noteId!);
-    });
-    list.addEventListener("keydown", (e) => {
-      const card = cardOf(e);
-      if (!card || (e.key !== "Enter" && e.key !== " ")) return;
-      e.preventDefault();
-      void this.selectNote(card.dataset.noteId!);
-    });
-    list.addEventListener("contextmenu", (e) => {
-      const card = cardOf(e);
-      if (!card) return;
-      e.preventDefault();
-      const pool = this.viewingTrash ? this.trashedNotes : this.notes;
-      const note = pool.find((n) => n.id === card.dataset.noteId);
-      if (note) this.openNoteContextMenu(note, e.clientX, e.clientY);
-    });
-    list.addEventListener("dragstart", (e) => {
-      const card = cardOf(e);
-      if (!card) return;
-      if (card.getAttribute("draggable") !== "true") {
-        e.preventDefault();
-        return;
-      }
-      e.dataTransfer?.setData("application/x-minerva-note", card.dataset.noteId!);
-      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-      card.classList.add("dragging");
-    });
-    list.addEventListener("dragend", (e) => cardOf(e)?.classList.remove("dragging"));
   }
 
   private applyActiveNoteModeAndLock(): void {
@@ -2659,7 +2194,7 @@ export class NotesView {
       this.unlockedPasswords.delete(updated.id);
       this.saves.reset();
       this.activeNote = updated;
-      await this.refreshNotes();
+      await this.list.refresh();
       await this.selectNote(updated.id);
     } catch (err) {
       showStatusToast(`No se pudo cifrar la nota: ${err}`, "error");
@@ -2718,7 +2253,7 @@ export class NotesView {
       this.unlockedPasswords.delete(updated.id);
       this.saves.reset();
       this.activeNote = updated;
-      await this.refreshNotes();
+      await this.list.refresh();
       await this.selectNote(updated.id);
       showStatusToast("Cifrado eliminado; la nota vuelve a ser editable normalmente", "success");
     } catch (err) {
@@ -2825,14 +2360,14 @@ export class NotesView {
       this.refreshOutline(); // drops the headings of the previous note
       this.tableBar?.hide();
     }
-    this.markActiveCard();
+    this.list.markActive();
     if (isEncryptedLocked) {
       this.root.querySelector<HTMLInputElement>("#encrypted-gate-input")?.focus();
     }
   }
 
   public openGlobalSearch(): void {
-    openGlobalSearchModal(this.folders, (noteId, query) => {
+    openGlobalSearchModal(this.folderList.folders, (noteId, query) => {
       void (async () => {
         await this.openNoteById(noteId);
         if (query) {
@@ -2973,7 +2508,7 @@ export class NotesView {
     if (!updated.isEncrypted) {
       await this.maybeCreateAutoSnapshot(updated);
     }
-    await this.showSavedNote(updated);
+    await this.list.showSaved(updated);
   }
 
   private onNoteSaveFailed(err: unknown): void {
