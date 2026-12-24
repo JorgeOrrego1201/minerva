@@ -4,9 +4,9 @@
 
 | Versión | Estado de soporte |
 | :--- | :--- |
-| `2.1.x` | Soportada activamente |
-| `2.0.x` | Solo correcciones críticas de seguridad |
-| `< 2.0` | Sin soporte |
+| `2.2.x` | Soportada activamente |
+| `2.1.x` | Solo correcciones críticas de seguridad |
+| `< 2.1` | Sin soporte |
 
 ---
 
@@ -21,7 +21,7 @@
 
 ## Notas cifradas
 
-El contenido y los comentarios de una nota cifrada se protegen con Argon2id y AES-256-GCM. La contraseña no se guarda: si se olvida, la nota no se puede recuperar. Al cifrar se exigen al menos 10 caracteres; las cifradas con una contraseña más corta en versiones anteriores siguen abriéndose.
+El contenido y los comentarios de una nota cifrada se protegen con Argon2id y AES-256-GCM. La contraseña no se guarda: si se olvida, la nota no se puede recuperar. Al cifrar se exigen al menos 10 caracteres; las cifradas con una contraseña más corta en compilaciones anteriores siguen abriéndose.
 
 Al cifrar, Minerva borra el historial de la nota y su entrada en el buscador, y reescribe la base de datos para no dejar restos del texto en `minerva.db`, `-wal` ni `-shm`. Si no lo consigue, avisa y lo intenta de nuevo al abrir la aplicación.
 
@@ -30,7 +30,7 @@ Al cifrar, Minerva borra el historial de la nota y su entrada en el buscador, y 
 - El título, la carpeta, las fechas y los recordatorios vinculados a la nota.
 - Las imágenes y los archivos adjuntados antes de cifrar, y los archivos que se adjunten después. Se guardan sin cifrar en la carpeta `attachments`.
 - Las copias de seguridad creadas antes de cifrar (carpeta `backups`), los archivos exportados y las plantillas creadas a partir de la nota.
-- Los comentarios de notas cifradas con la versión 2.1 o anterior, hasta que la nota se desbloquea por primera vez con una versión posterior.
+- Los comentarios de notas cifradas con compilaciones de desarrollo anteriores a la 2.2.0, hasta que la nota se desbloquea por primera vez con la 2.2.0 o posterior.
 - El contenido mientras la nota está desbloqueada, frente a otros programas que se ejecuten con el mismo usuario.
 - Los datos antiguos del disco. En un SSD, el sistema no puede garantizar que un dato borrado desaparezca físicamente. Para proteger el equipo completo, usa el cifrado de disco de Windows (BitLocker).
 
