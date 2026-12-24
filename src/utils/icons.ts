@@ -3,10 +3,12 @@ const svg = (body: string, size = 16) =>
 
 export const icons = {
   // Navigation & App chrome
+  // Same drawing as src-tauri/icons/icon-small.svg, with its own colours in both themes
   minervaMark: (size = 22) =>
-    `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" aria-hidden="true">
-      <path d="M4.5 18.5V6.2L12 13.4L19.5 6.2V18.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="12" cy="5.2" r="1.7" fill="#F59E0B"/>
+    `<svg viewBox="0 0 64 64" width="${size}" height="${size}" fill="none" aria-hidden="true">
+      <rect x="2.5" y="2.5" width="59" height="59" rx="12" fill="#FFFFFF" stroke="#37352F" stroke-width="5"/>
+      <path d="M16.5 48.5V24L32 39L47.5 24V48.5" stroke="#37352F" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="32" cy="19" r="6.5" fill="#CB4039"/>
     </svg>`,
   notes: (s = 20) =>
     svg(
