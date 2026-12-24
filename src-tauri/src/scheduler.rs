@@ -2,13 +2,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Local;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Listener};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::db::Database;
 
+/// Longest wait for the interface before alerting anyway.
+const UI_READY_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub fn start_scheduler(app: AppHandle, db: Arc<Database>) {
+    // An alert sent before the interface listens is marked as shown but its card never appears
+    let (ready_tx, mut ready_rx) = tauri::async_runtime::channel::<()>(1);
+    app.once_any("ui-ready", move |_| {
+        let _ = ready_tx.try_send(());
+    });
+
     tauri::async_runtime::spawn(async move {
+        let _ = tokio::time::timeout(UI_READY_TIMEOUT, ready_rx.recv()).await;
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         loop {
             interval.tick().await;

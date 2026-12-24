@@ -317,8 +317,20 @@ pub fn delete_event(state: State<'_, AppState>, id: String) -> Result<(), String
 }
 
 #[tauri::command]
-pub fn complete_event(state: State<'_, AppState>, id: String) -> Result<ReminderEvent, String> {
-    state.db.complete_event(&id)
+pub fn complete_event(
+    state: State<'_, AppState>,
+    id: String,
+    occurrence_start: Option<String>,
+) -> Result<ReminderEvent, String> {
+    state.db.complete_event(&id, occurrence_start.as_deref())
+}
+
+#[tauri::command]
+pub fn restore_event(
+    state: State<'_, AppState>,
+    event: ReminderEvent,
+) -> Result<ReminderEvent, String> {
+    state.db.restore_event(event)
 }
 
 #[tauri::command]

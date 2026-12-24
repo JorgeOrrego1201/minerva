@@ -1,4 +1,5 @@
 pub mod models;
+mod recurrence;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -6,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use base64::Engine;
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Duration, Local, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -14,6 +15,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::crypto;
 
+use self::recurrence::Series;
 use self::models::{
     AppSettings, AttachmentInfo, BackupSnapshot, CreateCommentInput, CreateEventInput,
     CreateNoteInput, CreateTemplateInput, DataInfo, DecryptedNoteContent, Folder, GlobalSearchHit,
@@ -24,7 +26,7 @@ use self::models::{
 pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
 /// Schema version stored in `PRAGMA user_version`. Databases up to v2.1 have 0.
 /// To change the schema, raise it and add a step in `run_migrations`.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Local hour (09:00) used as the base reminder time for all-day events.
 pub const ALL_DAY_ALERT_HOUR: u32 = 9;
@@ -42,27 +44,10 @@ pub fn parse_local_dt(s: &str) -> Option<NaiveDateTime> {
         .ok()
 }
 
-pub fn advance_datetime(dt: NaiveDateTime, rule: &str) -> Option<NaiveDateTime> {
-    match rule {
-        "DAILY" => Some(dt + Duration::days(1)),
-        "WEEKLY" => Some(dt + Duration::days(7)),
-        "MONTHLY" => {
-            let (mut year, mut month) = (dt.year(), dt.month());
-            if month == 12 {
-                year += 1;
-                month = 1;
-            } else {
-                month += 1;
-            }
-            let day = dt.day();
-            let target_date = NaiveDate::from_ymd_opt(year, month, day)
-                .or_else(|| NaiveDate::from_ymd_opt(year, month, 30))
-                .or_else(|| NaiveDate::from_ymd_opt(year, month, 29))
-                .or_else(|| NaiveDate::from_ymd_opt(year, month, 28))?;
-            Some(target_date.and_time(dt.time()))
-        }
-        _ => None,
-    }
+fn day_of_month(iso: &str) -> Result<i64, String> {
+    parse_local_dt(iso)
+        .map(|dt| i64::from(dt.day()))
+        .ok_or_else(|| "La fecha/hora de inicio tiene un formato inválido".to_string())
 }
 
 pub struct Database {
@@ -177,6 +162,51 @@ impl Database {
     fn run_migrations(conn: &Connection, from: i64) -> Result<(), String> {
         if from < 1 {
             Self::migrate_to_v1(conn)?;
+        }
+        if from < 2 {
+            Self::migrate_to_v2(conn)?;
+        }
+        Ok(())
+    }
+
+    /// Tracks alerts per occurrence, so a recurring series no longer stops after its first one.
+    fn migrate_to_v2(conn: &Connection) -> Result<(), String> {
+        conn.execute_batch(
+            "ALTER TABLE events ADD COLUMN last_notified_occurrence TEXT;
+             ALTER TABLE events ADD COLUMN recurrence_anchor_day INTEGER;",
+        )
+        .map_err(|e| format!("Error migrando la tabla events: {e}"))?;
+
+        let events: Vec<ReminderEvent> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, description, start_at, end_at, all_day, color, category,
+                            recurrence_rule, remind_before_minutes, status, snooze_until,
+                            last_notified_at, linked_note_id, created_at, updated_at,
+                            last_notified_occurrence, recurrence_anchor_day
+                     FROM events",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], map_event)
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows
+        };
+        for ev in events {
+            // The occurrence already alerted must not sound again after the update
+            let notified = ev.last_notified_at.as_deref().map(|at| {
+                parse_local_dt(at)
+                    .and_then(|at| triggered_occurrence(&ev, at))
+                    .map(|occ| occ.start.format(DATETIME_FMT).to_string())
+                    .unwrap_or_else(|| ev.start_at.clone())
+            });
+            conn.execute(
+                "UPDATE events SET last_notified_occurrence = ?1, recurrence_anchor_day = ?2 WHERE id = ?3",
+                params![notified, day_of_month(&ev.start_at).ok(), ev.id],
+            )
+            .map_err(|e| format!("Error migrando recordatorios: {e}"))?;
         }
         Ok(())
     }
@@ -1766,7 +1796,8 @@ impl Database {
                     .prepare(
                         "SELECT id, title, description, start_at, end_at, all_day, color, category,
                                 recurrence_rule, remind_before_minutes, status, snooze_until,
-                                last_notified_at, linked_note_id, created_at, updated_at
+                                last_notified_at, linked_note_id, created_at, updated_at,
+                    last_notified_occurrence, recurrence_anchor_day
                          FROM events
                          WHERE end_at >= ?1 AND start_at <= ?2
                          ORDER BY start_at ASC",
@@ -1783,7 +1814,8 @@ impl Database {
                     .prepare(
                         "SELECT id, title, description, start_at, end_at, all_day, color, category,
                                 recurrence_rule, remind_before_minutes, status, snooze_until,
-                                last_notified_at, linked_note_id, created_at, updated_at
+                                last_notified_at, linked_note_id, created_at, updated_at,
+                    last_notified_occurrence, recurrence_anchor_day
                          FROM events
                          ORDER BY start_at ASC",
                     )
@@ -1805,6 +1837,7 @@ impl Database {
         let start_norm = normalize_dt(&input.start_at);
         let end_norm = normalize_dt(&input.end_at);
         validate_event_range(&start_norm, &end_norm)?;
+        let anchor_day = day_of_month(&start_norm)?;
 
         let now = now_local_str();
         let ev = ReminderEvent {
@@ -1824,14 +1857,17 @@ impl Database {
             linked_note_id: input.linked_note_id.filter(|s| !s.is_empty()),
             created_at: now.clone(),
             updated_at: now,
+            last_notified_occurrence: None,
+            recurrence_anchor_day: Some(anchor_day),
         };
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO events (
                 id, title, description, start_at, end_at, all_day, color, category,
                 recurrence_rule, remind_before_minutes, status, snooze_until,
-                last_notified_at, linked_note_id, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?13, ?14)",
+                last_notified_at, linked_note_id, created_at, updated_at,
+                last_notified_occurrence, recurrence_anchor_day
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?13, ?14, NULL, ?15)",
             params![
                 ev.id,
                 ev.title,
@@ -1846,7 +1882,8 @@ impl Database {
                 ev.status,
                 ev.linked_note_id,
                 ev.created_at,
-                ev.updated_at
+                ev.updated_at,
+                ev.recurrence_anchor_day
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1866,79 +1903,69 @@ impl Database {
         let linked = input.linked_note_id.filter(|s| !s.is_empty());
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let old: Option<(String, i64, bool)> = conn
+        let (old_start, old_remind, old_all_day, old_rule, old_anchor): (
+            String,
+            i64,
+            bool,
+            String,
+            Option<i64>,
+        ) = conn
             .query_row(
-                "SELECT start_at, remind_before_minutes, all_day FROM events WHERE id = ?1",
+                "SELECT start_at, remind_before_minutes, all_day, recurrence_rule, recurrence_anchor_day
+                 FROM events WHERE id = ?1",
                 params![input.id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "El recordatorio ya no existe".to_string())?;
 
-        let reset_notif = match old {
-            Some((old_start, old_remind, old_all_day)) => {
-                old_start != start_norm
-                    || old_remind != input.remind_before_minutes
-                    || old_all_day != input.all_day
-            }
-            None => false,
+        let reset_notif = old_start != start_norm
+            || old_remind != input.remind_before_minutes
+            || old_all_day != input.all_day
+            || old_rule != input.recurrence_rule;
+
+        // A series of the 31st shows the 28th in February: editing it must not lose the 31st
+        let same_day = old_start.get(..10) == start_norm.get(..10);
+        let anchor_day = match old_anchor {
+            Some(day) if same_day && old_rule == input.recurrence_rule => day,
+            _ => day_of_month(&start_norm)?,
         };
 
-        if reset_notif {
-            conn.execute(
-                "UPDATE events SET
-                    title = ?1, description = ?2, start_at = ?3, end_at = ?4, all_day = ?5,
-                    color = ?6, category = ?7, recurrence_rule = ?8, remind_before_minutes = ?9,
-                    status = ?10, linked_note_id = ?11, updated_at = ?12,
-                    last_notified_at = NULL, snooze_until = NULL
-                 WHERE id = ?13",
-                params![
-                    title,
-                    input.description,
-                    start_norm,
-                    end_norm,
-                    if input.all_day { 1 } else { 0 },
-                    input.color,
-                    input.category,
-                    input.recurrence_rule,
-                    input.remind_before_minutes,
-                    input.status,
-                    linked,
-                    now,
-                    input.id
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-        } else {
-            conn.execute(
-                "UPDATE events SET
-                    title = ?1, description = ?2, start_at = ?3, end_at = ?4, all_day = ?5,
-                    color = ?6, category = ?7, recurrence_rule = ?8, remind_before_minutes = ?9,
-                    status = ?10, linked_note_id = ?11, updated_at = ?12
-                 WHERE id = ?13",
-                params![
-                    title,
-                    input.description,
-                    start_norm,
-                    end_norm,
-                    if input.all_day { 1 } else { 0 },
-                    input.color,
-                    input.category,
-                    input.recurrence_rule,
-                    input.remind_before_minutes,
-                    input.status,
-                    linked,
-                    now,
-                    input.id
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        conn.execute(
+            "UPDATE events SET
+                title = ?1, description = ?2, start_at = ?3, end_at = ?4, all_day = ?5,
+                color = ?6, category = ?7, recurrence_rule = ?8, remind_before_minutes = ?9,
+                status = ?10, linked_note_id = ?11, updated_at = ?12, recurrence_anchor_day = ?13,
+                last_notified_at = CASE WHEN ?14 THEN NULL ELSE last_notified_at END,
+                last_notified_occurrence = CASE WHEN ?14 THEN NULL ELSE last_notified_occurrence END,
+                snooze_until = CASE WHEN ?14 THEN NULL ELSE snooze_until END
+             WHERE id = ?15",
+            params![
+                title,
+                input.description,
+                start_norm,
+                end_norm,
+                input.all_day,
+                input.color,
+                input.category,
+                input.recurrence_rule,
+                input.remind_before_minutes,
+                input.status,
+                linked,
+                now,
+                anchor_day,
+                reset_notif,
+                input.id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
 
         conn.query_row(
             "SELECT id, title, description, start_at, end_at, all_day, color, category,
                     recurrence_rule, remind_before_minutes, status, snooze_until,
-                    last_notified_at, linked_note_id, created_at, updated_at
+                    last_notified_at, linked_note_id, created_at, updated_at,
+                    last_notified_occurrence, recurrence_anchor_day
              FROM events WHERE id = ?1",
             params![input.id],
             map_event,
@@ -1953,13 +1980,60 @@ impl Database {
         Ok(())
     }
 
-    pub fn complete_event(&self, id: &str) -> Result<ReminderEvent, String> {
+    /// Puts back an event exactly as it was, including its alert state, to undo a change.
+    pub fn restore_event(&self, ev: ReminderEvent) -> Result<ReminderEvent, String> {
+        validate_event_range(&ev.start_at, &ev.end_at)?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let changed = conn
+            .execute(
+                "UPDATE events SET
+                    title = ?1, description = ?2, start_at = ?3, end_at = ?4, all_day = ?5,
+                    color = ?6, category = ?7, recurrence_rule = ?8, remind_before_minutes = ?9,
+                    status = ?10, snooze_until = ?11, last_notified_at = ?12,
+                    linked_note_id = (SELECT id FROM notes WHERE id = ?13), updated_at = ?14,
+                    last_notified_occurrence = ?15, recurrence_anchor_day = ?16
+                 WHERE id = ?17",
+                params![
+                    ev.title,
+                    ev.description,
+                    ev.start_at,
+                    ev.end_at,
+                    ev.all_day,
+                    ev.color,
+                    ev.category,
+                    ev.recurrence_rule,
+                    ev.remind_before_minutes,
+                    ev.status,
+                    ev.snooze_until,
+                    ev.last_notified_at,
+                    ev.linked_note_id,
+                    ev.updated_at,
+                    ev.last_notified_occurrence,
+                    ev.recurrence_anchor_day,
+                    ev.id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err("El recordatorio ya no existe".into());
+        }
+        Ok(ev)
+    }
+
+    /// Completes a reminder, or reopens it if it was completed. A series moves on to the first
+    /// occurrence after `occurrence_start` (by default, its first pending one).
+    pub fn complete_event(
+        &self,
+        id: &str,
+        occurrence_start: Option<&str>,
+    ) -> Result<ReminderEvent, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let ev: ReminderEvent = conn
             .query_row(
                 "SELECT id, title, description, start_at, end_at, all_day, color, category,
                         recurrence_rule, remind_before_minutes, status, snooze_until,
-                        last_notified_at, linked_note_id, created_at, updated_at
+                        last_notified_at, linked_note_id, created_at, updated_at,
+                    last_notified_occurrence, recurrence_anchor_day
                  FROM events WHERE id = ?1",
                 params![id],
                 map_event,
@@ -1967,22 +2041,31 @@ impl Database {
             .map_err(|e| e.to_string())?;
 
         let now = now_local_str();
-        if ev.recurrence_rule != "NONE" {
-            if let (Some(s), Some(e)) = (parse_local_dt(&ev.start_at), parse_local_dt(&ev.end_at)) {
-                if let (Some(ns), Some(ne)) = (
-                    advance_datetime(s, &ev.recurrence_rule),
-                    advance_datetime(e, &ev.recurrence_rule),
-                ) {
-                    let ns_str = ns.format(DATETIME_FMT).to_string();
-                    let ne_str = ne.format(DATETIME_FMT).to_string();
-                    conn.execute(
-                        "UPDATE events SET start_at = ?1, end_at = ?2, status = 'PENDING',
-                                snooze_until = NULL, last_notified_at = NULL, updated_at = ?3
-                         WHERE id = ?4",
-                        params![ns_str, ne_str, now, id],
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
+        if ev.recurrence_rule != "NONE" && ev.status != "COMPLETED" {
+            let start = parse_local_dt(&ev.start_at).ok_or("Fecha de inicio inválida")?;
+            let end = parse_local_dt(&ev.end_at).ok_or("Fecha de fin inválida")?;
+            let completed = match occurrence_start {
+                Some(iso) => parse_local_dt(iso).ok_or("Fecha de la repetición inválida")?,
+                None => start,
+            };
+            let series = series_of(&ev, start);
+            let next = series
+                .occurrence(series.first_index_after(completed))
+                .ok_or("No se pudo calcular la siguiente repetición")?;
+            // An alert from an occurrence that was already completed changes nothing
+            if next != start {
+                conn.execute(
+                    "UPDATE events SET start_at = ?1, end_at = ?2, status = 'PENDING',
+                            snooze_until = NULL, updated_at = ?3
+                     WHERE id = ?4",
+                    params![
+                        next.format(DATETIME_FMT).to_string(),
+                        (next + (end - start)).format(DATETIME_FMT).to_string(),
+                        now,
+                        id
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
             }
         } else {
             let new_status = if ev.status == "COMPLETED" {
@@ -2000,7 +2083,8 @@ impl Database {
         conn.query_row(
             "SELECT id, title, description, start_at, end_at, all_day, color, category,
                     recurrence_rule, remind_before_minutes, status, snooze_until,
-                    last_notified_at, linked_note_id, created_at, updated_at
+                    last_notified_at, linked_note_id, created_at, updated_at,
+                    last_notified_occurrence, recurrence_anchor_day
              FROM events WHERE id = ?1",
             params![id],
             map_event,
@@ -2024,7 +2108,8 @@ impl Database {
         conn.query_row(
             "SELECT id, title, description, start_at, end_at, all_day, color, category,
                     recurrence_rule, remind_before_minutes, status, snooze_until,
-                    last_notified_at, linked_note_id, created_at, updated_at
+                    last_notified_at, linked_note_id, created_at, updated_at,
+                    last_notified_occurrence, recurrence_anchor_day
              FROM events WHERE id = ?1",
             params![id],
             map_event,
@@ -2041,7 +2126,8 @@ impl Database {
             .prepare(
                 "SELECT id, title, description, start_at, end_at, all_day, color, category,
                         recurrence_rule, remind_before_minutes, status, snooze_until,
-                        last_notified_at, linked_note_id, created_at, updated_at
+                        last_notified_at, linked_note_id, created_at, updated_at,
+                    last_notified_occurrence, recurrence_anchor_day
                  FROM events
                  WHERE status IN ('PENDING', 'SNOOZED') AND remind_before_minutes >= 0",
             )
@@ -2057,17 +2143,24 @@ impl Database {
         let now_str = now.format(DATETIME_FMT).to_string();
 
         for mut ev in candidates {
-            if is_reminder_due(&ev, now) {
-                conn.execute(
-                    "UPDATE events SET last_notified_at = ?1, snooze_until = NULL, status = 'PENDING' WHERE id = ?2",
-                    params![now_str, ev.id],
-                )
-                .map_err(|e| e.to_string())?;
-                ev.last_notified_at = Some(now_str.clone());
-                ev.snooze_until = None;
-                ev.status = "PENDING".into();
-                due.push(ev);
-            }
+            let Some(occurrence) = due_occurrence(&ev, now) else {
+                continue;
+            };
+            // The alert shows, completes and snoozes the occurrence, not the start of the series
+            ev.start_at = occurrence.start.format(DATETIME_FMT).to_string();
+            ev.end_at = occurrence.end.format(DATETIME_FMT).to_string();
+            conn.execute(
+                "UPDATE events SET last_notified_at = ?1, last_notified_occurrence = ?2,
+                        snooze_until = NULL, status = 'PENDING'
+                 WHERE id = ?3",
+                params![now_str, ev.start_at, ev.id],
+            )
+            .map_err(|e| e.to_string())?;
+            ev.last_notified_at = Some(now_str.clone());
+            ev.last_notified_occurrence = Some(ev.start_at.clone());
+            ev.snooze_until = None;
+            ev.status = "PENDING".into();
+            due.push(ev);
         }
 
         Ok(due)
@@ -2577,41 +2670,70 @@ pub fn validate_event_range(start_at: &str, end_at: &str) -> Result<(), String> 
     Ok(())
 }
 
-pub fn is_reminder_due(ev: &ReminderEvent, now: NaiveDateTime) -> bool {
-    if ev.remind_before_minutes < 0 || ev.status == "COMPLETED" {
-        return false;
+struct Occurrence {
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+}
+
+fn series_of(ev: &ReminderEvent, start: NaiveDateTime) -> Series<'_> {
+    Series {
+        start,
+        rule: &ev.recurrence_rule,
+        anchor_day: ev
+            .recurrence_anchor_day
+            .and_then(|day| u32::try_from(day).ok())
+            .unwrap_or_else(|| start.day()),
     }
+}
 
-    if ev.status == "SNOOZED" {
-        if let Some(snooze_str) = &ev.snooze_until {
-            if let Some(snooze_dt) = parse_local_dt(snooze_str) {
-                return snooze_dt <= now;
-            }
-        }
-        return false;
-    }
-
-    if ev.last_notified_at.is_some() {
-        return false;
-    }
-
-    let Some(raw_start_dt) = parse_local_dt(&ev.start_at) else {
-        return false;
-    };
-
-    // For all-day events, anchor alerts to 09:00 local time instead of 00:00 midnight
-    let effective_start_dt = if ev.all_day {
-        raw_start_dt
-            .date()
-            .and_hms_opt(ALL_DAY_ALERT_HOUR, 0, 0)
-            .unwrap_or(raw_start_dt)
+/// Time an occurrence counts from for its alert: all-day events use 09:00 instead of midnight.
+fn alert_base(ev: &ReminderEvent, start: NaiveDateTime) -> NaiveDateTime {
+    if ev.all_day {
+        start.date().and_hms_opt(ALL_DAY_ALERT_HOUR, 0, 0).unwrap_or(start)
     } else {
-        raw_start_dt
-    };
+        start
+    }
+}
 
-    let trigger_dt = effective_start_dt - Duration::minutes(ev.remind_before_minutes);
+/// Latest occurrence whose alert time has already arrived at `now`.
+fn triggered_occurrence(ev: &ReminderEvent, now: NaiveDateTime) -> Option<Occurrence> {
+    let start = parse_local_dt(&ev.start_at)?;
+    let end = parse_local_dt(&ev.end_at)?;
+    let alerts = series_of(ev, alert_base(ev, start));
+    let index = alerts.first_index_after(now + Duration::minutes(ev.remind_before_minutes)) - 1;
+    let occurrence = series_of(ev, start).occurrence(index)?;
+    Some(Occurrence {
+        start: occurrence,
+        end: occurrence + (end - start),
+    })
+}
 
-    now >= trigger_dt && now <= effective_start_dt + Duration::hours(24)
+/// Occurrence that must alert at `now`: the latest one not alerted yet, up to 24 h after it
+/// starts, or the last alerted one if its snooze is over.
+fn due_occurrence(ev: &ReminderEvent, now: NaiveDateTime) -> Option<Occurrence> {
+    if ev.remind_before_minutes < 0 || ev.status == "COMPLETED" {
+        return None;
+    }
+    let notified = ev.last_notified_occurrence.as_deref().and_then(parse_local_dt);
+
+    if let Some(occ) = triggered_occurrence(ev, now) {
+        let is_new = notified.is_none_or(|last| occ.start > last);
+        if is_new && now <= alert_base(ev, occ.start) + Duration::hours(24) {
+            return Some(occ);
+        }
+    }
+
+    let snooze_until = ev.snooze_until.as_deref().and_then(parse_local_dt)?;
+    if ev.status != "SNOOZED" || snooze_until > now {
+        return None;
+    }
+    let start = parse_local_dt(&ev.start_at)?;
+    let end = parse_local_dt(&ev.end_at)?;
+    let snoozed = notified.unwrap_or(start);
+    Some(Occurrence {
+        start: snoozed,
+        end: snoozed + (end - start),
+    })
 }
 
 fn normalize_dt(s: &str) -> String {
@@ -2785,6 +2907,8 @@ fn map_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReminderEvent> {
         linked_note_id: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+        last_notified_occurrence: row.get(16)?,
+        recurrence_anchor_day: row.get(17)?,
     })
 }
 
@@ -2894,7 +3018,7 @@ mod tests {
                 linked_note_id: None,
             })
             .unwrap();
-        let advanced = db.complete_event(&rec.id).unwrap();
+        let advanced = db.complete_event(&rec.id, None).unwrap();
         assert_eq!(advanced.start_at, "2026-12-27T10:00:00");
         assert_eq!(advanced.status, "PENDING");
     }
@@ -3205,6 +3329,187 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open_in_temp_dir(&dir.join("test.db")).unwrap();
         (dir, db)
+    }
+
+    fn series(db: &Database, start: &str, end: &str, rule: &str) -> ReminderEvent {
+        db.create_event(CreateEventInput {
+            title: "Serie".into(),
+            description: None,
+            start_at: start.into(),
+            end_at: end.into(),
+            all_day: false,
+            color: None,
+            category: None,
+            recurrence_rule: Some(rule.into()),
+            remind_before_minutes: Some(15),
+            linked_note_id: None,
+        })
+        .unwrap()
+    }
+
+    /// Starts of the occurrences that alert at `now`.
+    fn alerts(db: &Database, now: &str) -> Vec<String> {
+        db.fetch_and_mark_due_reminders(parse_local_dt(now).unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.start_at)
+            .collect()
+    }
+
+    fn only_event(db: &Database) -> ReminderEvent {
+        db.list_events(None, None).unwrap().remove(0)
+    }
+
+    #[test]
+    fn test_recurrence_matches_shared_fixtures() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            name: String,
+            start: String,
+            rule: String,
+            anchor_day: u32,
+            after: String,
+            next: Vec<String>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../src/utils/recurrence.fixtures.json")).unwrap();
+        for case in cases {
+            let series = Series {
+                start: parse_local_dt(&case.start).unwrap(),
+                rule: &case.rule,
+                anchor_day: case.anchor_day,
+            };
+            let first = series.first_index_after(parse_local_dt(&case.after).unwrap());
+            let got: Vec<String> = (first..)
+                .take(case.next.len())
+                .map(|i| series.occurrence(i).unwrap().format(DATETIME_FMT).to_string())
+                .collect();
+            assert_eq!(got, case.next, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn test_series_alerts_every_day_without_completing_it() {
+        let db = Database::open_in_memory().unwrap();
+        series(&db, "2026-12-29T08:00:00", "2026-12-29T08:15:00", "DAILY");
+        for day in ["2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02"] {
+            assert!(alerts(&db, &format!("{day}T07:44:00")).is_empty());
+            assert_eq!(alerts(&db, &format!("{day}T07:45:00")), [format!("{day}T08:00:00")]);
+            assert!(alerts(&db, &format!("{day}T07:45:10")).is_empty());
+        }
+        // Three days off: only the last occurrence
+        assert_eq!(alerts(&db, "2027-01-06T07:00:00"), ["2027-01-05T08:00:00"]);
+        assert!(alerts(&db, "2027-01-06T07:00:10").is_empty());
+    }
+
+    #[test]
+    fn test_old_occurrence_does_not_alert() {
+        let db = Database::open_in_memory().unwrap();
+        series(&db, "2026-12-01T08:00:00", "2026-12-01T09:00:00", "MONTHLY");
+        assert!(alerts(&db, "2026-12-03T08:00:00").is_empty());
+        assert_eq!(alerts(&db, "2027-01-01T08:00:00"), ["2027-01-01T08:00:00"]);
+    }
+
+    #[test]
+    fn test_snooze_only_affects_the_alerted_occurrence() {
+        let db = Database::open_in_memory().unwrap();
+        let ev = series(&db, "2026-12-01T08:00:00", "2026-12-01T08:15:00", "DAILY");
+        assert_eq!(alerts(&db, "2026-12-02T08:00:00").len(), 1);
+        let set_snooze = |until: &str| {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE events SET status = 'SNOOZED', snooze_until = ?1 WHERE id = ?2",
+                    params![until, ev.id],
+                )
+                .unwrap();
+        };
+        set_snooze("2026-12-02T08:10:00");
+        assert!(alerts(&db, "2026-12-02T08:09:00").is_empty());
+        assert_eq!(alerts(&db, "2026-12-02T08:10:00"), ["2026-12-02T08:00:00"]);
+        // The next occurrence sounds even if the previous one is still snoozed
+        set_snooze("2026-12-03T12:00:00");
+        assert_eq!(alerts(&db, "2026-12-03T07:45:00"), ["2026-12-03T08:00:00"]);
+        assert!(alerts(&db, "2026-12-03T12:00:00").is_empty());
+    }
+
+    #[test]
+    fn test_completing_a_late_series_and_undoing_it() {
+        let db = Database::open_in_memory().unwrap();
+        let ev = series(&db, "2026-12-20T23:00:00", "2026-12-21T01:00:00", "DAILY");
+        assert_eq!(alerts(&db, "2026-12-23T23:00:00").len(), 1);
+        let before = only_event(&db);
+
+        let done = db.complete_event(&ev.id, Some("2026-12-23T23:00:00")).unwrap();
+        assert_eq!(done.start_at, "2026-12-24T23:00:00");
+        assert_eq!(done.end_at, "2026-12-25T01:00:00");
+        // Completing the same occurrence again from an old alert does nothing
+        let again = db.complete_event(&ev.id, Some("2026-12-23T23:00:00")).unwrap();
+        assert_eq!(again.start_at, done.start_at);
+
+        db.restore_event(before).unwrap();
+        assert_eq!(only_event(&db).start_at, "2026-12-20T23:00:00");
+        assert!(alerts(&db, "2026-12-23T23:05:00").is_empty());
+        assert_eq!(alerts(&db, "2026-12-24T23:00:00"), ["2026-12-24T23:00:00"]);
+    }
+
+    #[test]
+    fn test_monthly_series_keeps_its_day() {
+        let db = Database::open_in_memory().unwrap();
+        let ev = series(&db, "2027-01-31T09:00:00", "2027-01-31T10:00:00", "MONTHLY");
+        let feb = db.complete_event(&ev.id, None).unwrap();
+        assert_eq!(feb.start_at, "2027-02-28T09:00:00");
+
+        let edit = |start: &str, end: &str| {
+            db.update_event(UpdateEventInput {
+                id: ev.id.clone(),
+                title: "Renombrada".into(),
+                description: String::new(),
+                start_at: start.into(),
+                end_at: end.into(),
+                all_day: false,
+                color: "#2563EB".into(),
+                category: "General".into(),
+                recurrence_rule: "MONTHLY".into(),
+                remind_before_minutes: 15,
+                status: "PENDING".into(),
+                linked_note_id: None,
+            })
+            .unwrap()
+        };
+        edit("2027-02-28T11:00:00", "2027-02-28T12:00:00");
+        assert_eq!(db.complete_event(&ev.id, None).unwrap().start_at, "2027-03-31T11:00:00");
+        // Moving it to another day does change the series
+        edit("2027-03-15T11:00:00", "2027-03-15T12:00:00");
+        assert_eq!(db.complete_event(&ev.id, None).unwrap().start_at, "2027-04-15T11:00:00");
+    }
+
+    #[test]
+    fn test_migrated_series_does_not_repeat_old_alerts() {
+        let (dir, db) = temp_db("series");
+        series(&db, "2026-12-01T08:00:00", "2026-12-01T08:15:00", "DAILY");
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE events DROP COLUMN last_notified_occurrence;
+                 ALTER TABLE events DROP COLUMN recurrence_anchor_day;
+                 UPDATE events SET last_notified_at = '2026-12-01T07:45:03';
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        drop(db);
+
+        let db = Database::open(&dir.join("test.db")).unwrap();
+        let ev = only_event(&db);
+        assert_eq!(ev.last_notified_occurrence.as_deref(), Some("2026-12-01T08:00:00"));
+        assert_eq!(ev.recurrence_anchor_day, Some(1));
+        assert!(alerts(&db, "2026-12-01T09:00:00").is_empty());
+        assert_eq!(alerts(&db, "2026-12-05T08:00:00"), ["2026-12-05T08:00:00"]);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn schema_version(db: &Database) -> i64 {

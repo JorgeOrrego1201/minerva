@@ -5,7 +5,16 @@ import {
   type RecurrenceRule,
   type ReminderEvent,
 } from "../types";
-import { escapeHtml, pad2, toDateKey } from "../utils/date";
+import {
+  addMinutesIso,
+  escapeHtml,
+  eventLastDay,
+  formatFullDateEs,
+  minutesBetween,
+  pad2,
+  parseLocalIso,
+  toDateKey,
+} from "../utils/date";
 import { confirmDialog, showStatusToast } from "../utils/dialogs";
 import { icons } from "../utils/icons";
 
@@ -22,6 +31,7 @@ export class EventModal {
   private overlay: HTMLElement;
   private onSaved: () => Promise<void>;
   private onOpenNote: (noteId: string) => void;
+  private onComplete: (ev: ReminderEvent) => Promise<void>;
   private onCreateMeetingNote?: (ev: ReminderEvent) => Promise<Note>;
   private editingEvent: ReminderEvent | null = null;
   private selectedColor = CATEGORY_PRESETS[0].color;
@@ -32,10 +42,12 @@ export class EventModal {
   constructor(
     onSaved: () => Promise<void>,
     onOpenNote: (noteId: string) => void,
+    onComplete: (ev: ReminderEvent) => Promise<void>,
     onCreateMeetingNote?: (ev: ReminderEvent) => Promise<Note>
   ) {
     this.onSaved = onSaved;
     this.onOpenNote = onOpenNote;
+    this.onComplete = onComplete;
     this.onCreateMeetingNote = onCreateMeetingNote;
     this.overlay = document.createElement("div");
     this.overlay.className = "modal-overlay hidden";
@@ -59,25 +71,22 @@ export class EventModal {
     this.isDirty = false;
     const ev = this.editingEvent;
 
-    let dateStr: string;
-    let startTimeStr: string;
-    let endTimeStr: string;
-
+    let initialStart: string;
+    let initialEnd: string;
     if (ev) {
-      dateStr = ev.startAt.slice(0, 10);
-      startTimeStr = ev.startAt.slice(11, 16) || "09:00";
-      endTimeStr = ev.endAt.slice(11, 16) || "10:00";
+      initialStart = ev.startAt;
+      initialEnd = ev.endAt;
+      if (ev.allDay) {
+        // Useful hours in case "Todo el día" is turned off
+        initialStart = `${ev.startAt.slice(0, 10)}T09:00:00`;
+        initialEnd = `${ev.endAt.slice(0, 10)}T10:00:00`;
+      }
       this.selectedColor = ev.color;
       this.selectedCategory = ev.category;
     } else {
-      const baseDate = defaults.date ?? new Date();
-      dateStr = toDateKey(baseDate);
-      const hr =
-        defaults.startHour !== undefined
-          ? defaults.startHour
-          : Math.min(22, new Date().getHours() + 1);
-      startTimeStr = `${pad2(hr)}:00`;
-      endTimeStr = `${pad2(Math.min(23, hr + 1))}:00`;
+      const hour = defaults.startHour ?? Math.min(23, new Date().getHours() + 1);
+      initialStart = `${toDateKey(defaults.date ?? new Date())}T${pad2(hour)}:00:00`;
+      initialEnd = addMinutesIso(initialStart, 60);
       this.selectedColor = CATEGORY_PRESETS[0].color;
       this.selectedCategory = CATEGORY_PRESETS[0].name;
     }
@@ -90,7 +99,7 @@ export class EventModal {
     const initialDesc = ev?.description ?? defaults.prefillDescription ?? "";
 
     this.overlay.innerHTML = `
-      <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-card event-modal-card" role="dialog" aria-modal="true">
         <div class="modal-header">
           <h3>${ev ? "Editar recordatorio" : "Nuevo recordatorio"}</h3>
           <button class="icon-btn-xs" id="ev-close-btn" title="Cerrar (Esc)">${icons.close(15)}</button>
@@ -100,21 +109,28 @@ export class EventModal {
             <input id="ev-title" class="input-title" type="text" required placeholder="Añade un título..." value="${escapeHtml(initialTitle)}" />
           </div>
 
-          <div class="form-row-3">
+          ${
+            ev && ev.recurrenceRule !== "NONE"
+              ? `<p class="field-hint">Los cambios se aplican a toda la serie, desde el ${formatFullDateEs(parseLocalIso(ev.startAt)).replace(/^./, (l) => l.toLowerCase())}.</p>`
+              : ""
+          }
+          <div class="form-row-2">
             <div class="form-field">
-              <label for="ev-date">Fecha</label>
-              <input id="ev-date" type="date" required value="${dateStr}" />
+              <label for="ev-date">Empieza</label>
+              <div class="date-time-row">
+                <input id="ev-date" type="date" required value="${initialStart.slice(0, 10)}" />
+                <input id="ev-start-time" type="time" required aria-label="Hora de inicio" value="${initialStart.slice(11, 16)}" ${allDay ? "disabled" : ""} />
+              </div>
             </div>
-            <div class="form-field" id="ev-start-wrap">
-              <label for="ev-start-time">Inicio</label>
-              <input id="ev-start-time" type="time" value="${startTimeStr}" ${allDay ? "disabled" : ""} />
-            </div>
-            <div class="form-field" id="ev-end-wrap">
-              <label for="ev-end-time">Fin</label>
-              <input id="ev-end-time" type="time" value="${endTimeStr}" ${allDay ? "disabled" : ""} />
+            <div class="form-field">
+              <label for="ev-end-date">Termina</label>
+              <div class="date-time-row">
+                <input id="ev-end-date" type="date" required value="${initialEnd.slice(0, 10)}" />
+                <input id="ev-end-time" type="time" required aria-label="Hora de fin" value="${initialEnd.slice(11, 16)}" ${allDay ? "disabled" : ""} />
+              </div>
             </div>
           </div>
-          <div id="ev-time-error" class="inline-field-error hidden">La hora de fin debe ser posterior a la hora de inicio.</div>
+          <div id="ev-time-error" class="inline-field-error hidden" role="alert">El final debe ser posterior al inicio.</div>
 
           <div class="allday-row">
             <label class="checkbox-inline">
@@ -224,25 +240,64 @@ export class EventModal {
 
     const allDayCheck = this.overlay.querySelector<HTMLInputElement>("#ev-all-day")!;
     const allDayHint = this.overlay.querySelector<HTMLElement>("#ev-allday-hint")!;
+    const startDateEl = this.overlay.querySelector<HTMLInputElement>("#ev-date")!;
+    const endDateEl = this.overlay.querySelector<HTMLInputElement>("#ev-end-date")!;
     const startTimeEl = this.overlay.querySelector<HTMLInputElement>("#ev-start-time")!;
     const endTimeEl = this.overlay.querySelector<HTMLInputElement>("#ev-end-time")!;
     const timeErrorEl = this.overlay.querySelector<HTMLElement>("#ev-time-error")!;
 
-    const validateTimes = (): boolean => {
+    const readRange = (): { startAt: string; endAt: string } | null => {
+      if (!startDateEl.value || !endDateEl.value) return null;
       if (allDayCheck.checked) {
-        timeErrorEl.classList.add("hidden");
-        return true;
+        return { startAt: `${startDateEl.value}T00:00:00`, endAt: `${endDateEl.value}T23:59:00` };
       }
-      const s = startTimeEl.value || "09:00";
-      const e = endTimeEl.value || "10:00";
-      const valid = e > s;
+      if (!startTimeEl.value || !endTimeEl.value) return null;
+      return {
+        startAt: `${startDateEl.value}T${startTimeEl.value}:00`,
+        endAt: `${endDateEl.value}T${endTimeEl.value}:00`,
+      };
+    };
+
+    const validateTimes = (): boolean => {
+      const range = readRange();
+      const valid = range !== null && range.endAt > range.startAt;
       timeErrorEl.classList.toggle("hidden", valid);
       return valid;
     };
 
-    startTimeEl.addEventListener("input", () => validateTimes());
+    // Moving the start moves the end with it, keeping the duration
+    let lastStart = `${startDateEl.value}T${startTimeEl.value}:00`;
+    const onStartChanged = () => {
+      if (!startDateEl.value || !startTimeEl.value) return;
+      const start = `${startDateEl.value}T${startTimeEl.value}:00`;
+      if (endDateEl.value && endTimeEl.value) {
+        const end = `${endDateEl.value}T${endTimeEl.value}:00`;
+        const movedEnd = addMinutesIso(end, minutesBetween(lastStart, start));
+        endDateEl.value = movedEnd.slice(0, 10);
+        endTimeEl.value = movedEnd.slice(11, 16);
+      }
+      lastStart = start;
+      validateTimes();
+    };
+    // "change", not "input": while a year is being typed the date is valid but wrong
+    startDateEl.addEventListener("change", onStartChanged);
+    startTimeEl.addEventListener("change", onStartChanged);
+    endDateEl.addEventListener("change", () => validateTimes());
     endTimeEl.addEventListener("input", () => validateTimes());
 
+    allDayCheck.addEventListener("change", () => {
+      const start = `${startDateEl.value}T${startTimeEl.value}:00`;
+      const end = `${endDateEl.value}T${endTimeEl.value}:00`;
+      if (start.length !== 19 || end.length !== 19) return;
+      if (allDayCheck.checked && end > start) {
+        // 23:00 – 00:00 belongs to one day, not two
+        endDateEl.value = eventLastDay({ startAt: start, endAt: end });
+      } else if (!allDayCheck.checked && end <= start) {
+        const fixedEnd = addMinutesIso(start, 60);
+        endDateEl.value = fixedEnd.slice(0, 10);
+        endTimeEl.value = fixedEnd.slice(11, 16);
+      }
+    });
     allDayCheck.addEventListener("change", () => {
       startTimeEl.disabled = allDayCheck.checked;
       endTimeEl.disabled = allDayCheck.checked;
@@ -271,16 +326,13 @@ export class EventModal {
     this.overlay.querySelector("#ev-create-meeting-note")?.addEventListener("click", async () => {
       if (!this.onCreateMeetingNote) return;
       const title = titleInput.value.trim() || "Reunión";
-      const dateVal = this.overlay.querySelector<HTMLInputElement>("#ev-date")!.value;
-      const isAllDay = allDayCheck.checked;
-      const sTime = isAllDay ? "00:00" : startTimeEl.value || "09:00";
-      let eTime = isAllDay ? "23:59" : endTimeEl.value || "10:00";
-      if (!isAllDay && eTime <= sTime) {
-        const [h, m] = sTime.split(":").map(Number);
-        eTime = `${pad2(Math.min(23, h + 1))}:${pad2(m)}`;
+      const range = readRange();
+      if (!range || !validateTimes()) {
+        endTimeEl.focus();
+        return;
       }
-      const startAt = `${dateVal}T${sTime}:00`;
-      const endAt = `${dateVal}T${eTime}:00`;
+      const { startAt, endAt } = range;
+      const isAllDay = allDayCheck.checked;
       const description = this.overlay.querySelector<HTMLTextAreaElement>("#ev-desc")!.value.trim();
       const recurrenceRule = this.overlay.querySelector<HTMLSelectElement>("#ev-recurrence")!
         .value as RecurrenceRule;
@@ -357,28 +409,23 @@ export class EventModal {
 
     this.overlay.querySelector("#ev-complete-btn")?.addEventListener("click", async () => {
       if (!this.editingEvent) return;
-      await api.completeEvent(this.editingEvent.id);
+      const ev = this.editingEvent;
       this.close();
-      await this.onSaved();
-      showStatusToast("Estado del recordatorio actualizado", "success");
+      await this.onComplete(ev);
     });
 
     this.overlay.querySelector<HTMLFormElement>("#ev-form")!.addEventListener("submit", async (e) => {
       e.preventDefault();
       const title = titleInput.value.trim();
       if (!title) return;
-      if (!validateTimes()) {
+      const range = readRange();
+      if (!range || !validateTimes()) {
         endTimeEl.focus();
         return;
       }
 
-      const dateVal = this.overlay.querySelector<HTMLInputElement>("#ev-date")!.value;
+      const { startAt, endAt } = range;
       const isAllDay = allDayCheck.checked;
-      const sTime = isAllDay ? "00:00" : startTimeEl.value || "09:00";
-      const eTime = isAllDay ? "23:59" : endTimeEl.value || "10:00";
-
-      const startAt = `${dateVal}T${sTime}:00`;
-      const endAt = `${dateVal}T${eTime}:00`;
       const description = this.overlay.querySelector<HTMLTextAreaElement>("#ev-desc")!.value.trim();
       const recurrenceRule = this.overlay.querySelector<HTMLSelectElement>("#ev-recurrence")!
         .value as RecurrenceRule;
@@ -419,10 +466,11 @@ export class EventModal {
           });
         }
 
+        const wasEditing = this.editingEvent !== null;
         this.close();
         await this.onSaved();
         showStatusToast(
-          this.editingEvent ? "Recordatorio actualizado" : "Recordatorio guardado",
+          wasEditing ? "Recordatorio actualizado" : "Recordatorio guardado",
           "success"
         );
       } catch (err) {

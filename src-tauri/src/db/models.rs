@@ -83,6 +83,10 @@ pub struct ReminderEvent {
     pub linked_note_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Start of the last occurrence that alerted
+    pub last_notified_occurrence: Option<String>,
+    /// Day of the month a monthly series was created for (31 stays 31 after February)
+    pub recurrence_anchor_day: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

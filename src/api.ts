@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
@@ -25,6 +25,7 @@ import type {
   UpdateEventInput,
   UpdateNoteInput,
 } from "./types";
+import { addMinutesIso, firstOccurrenceAfter, minutesBetween, occurrenceStart } from "./utils/date";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -257,6 +258,8 @@ export const api = {
         linkedNoteId: input.linkedNoteId ?? null,
         createdAt: now,
         updatedAt: now,
+        lastNotifiedOccurrence: null,
+        recurrenceAnchorDay: Number(input.startAt.slice(8, 10)),
       };
       mockStore.events.push(ev);
       return ev;
@@ -268,9 +271,16 @@ export const api = {
     if (!isTauri()) {
       const idx = mockStore.events.findIndex((e) => e.id === input.id);
       if (idx >= 0) {
+        const prev = mockStore.events[idx];
+        const sameSeries =
+          prev.recurrenceRule === input.recurrenceRule &&
+          prev.startAt.slice(0, 10) === input.startAt.slice(0, 10);
         mockStore.events[idx] = {
-          ...mockStore.events[idx],
+          ...prev,
           ...input,
+          recurrenceAnchorDay: sameSeries
+            ? prev.recurrenceAnchorDay
+            : Number(input.startAt.slice(8, 10)),
           updatedAt: new Date().toISOString().slice(0, 19),
         };
         return mockStore.events[idx];
@@ -288,13 +298,32 @@ export const api = {
     return invoke("delete_event", { id });
   },
 
-  async completeEvent(id: string): Promise<ReminderEvent> {
+  /** A series moves on to the first occurrence after `occurrenceStartAt`. */
+  async completeEvent(id: string, occurrenceStartAt?: string): Promise<ReminderEvent> {
     if (!isTauri()) {
       const ev = mockStore.events.find((e) => e.id === id)!;
-      ev.status = ev.status === "COMPLETED" ? "PENDING" : "COMPLETED";
+      if (ev.recurrenceRule !== "NONE" && ev.status !== "COMPLETED") {
+        const next = occurrenceStart(ev, firstOccurrenceAfter(ev, occurrenceStartAt ?? ev.startAt))!;
+        ev.endAt = addMinutesIso(next, minutesBetween(ev.startAt, ev.endAt));
+        ev.startAt = next;
+        ev.status = "PENDING";
+      } else {
+        ev.status = ev.status === "COMPLETED" ? "PENDING" : "COMPLETED";
+      }
       return ev;
     }
-    return invoke<ReminderEvent>("complete_event", { id });
+    return invoke<ReminderEvent>("complete_event", { id, occurrenceStart: occurrenceStartAt ?? null });
+  },
+
+  /** Puts back an event exactly as it was, including its alert state. */
+  async restoreEvent(event: ReminderEvent): Promise<ReminderEvent> {
+    if (!isTauri()) {
+      const idx = mockStore.events.findIndex((e) => e.id === event.id);
+      if (idx < 0) throw new Error("El recordatorio ya no existe");
+      mockStore.events[idx] = { ...event };
+      return event;
+    }
+    return invoke<ReminderEvent>("restore_event", { event });
   },
 
   async snoozeEvent(id: string, minutes: number): Promise<ReminderEvent> {
@@ -383,6 +412,11 @@ export const api = {
   async onReminderTriggered(cb: (ev: ReminderEvent) => void): Promise<UnlistenFn> {
     if (!isTauri()) return () => {};
     return listen<ReminderEvent>("reminder-triggered", (event) => cb(event.payload));
+  },
+
+  /** Tells the backend that alerts can be shown. */
+  async notifyUiReady(): Promise<void> {
+    if (isTauri()) await emit("ui-ready");
   },
 
   async onTrayNewNote(cb: () => void): Promise<UnlistenFn> {

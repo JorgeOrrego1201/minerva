@@ -67,6 +67,10 @@ export interface ReminderEvent {
   linkedNoteId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Start of the last occurrence that alerted. */
+  lastNotifiedOccurrence: string | null;
+  /** Day of the month a monthly series was created for (31 stays 31 after February). */
+  recurrenceAnchorDay: number | null;
 }
 
 /** Calendar rendering item (may be a virtual projected occurrence of a recurring series). */

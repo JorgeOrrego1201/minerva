@@ -92,7 +92,7 @@ import {
   escapeHtml,
   formatFullDateEs,
   formatRelativeDateEs,
-  formatTimeHM,
+  formatEventTimeEs,
   pad2,
   parseLocalIso,
 } from "../utils/date";
@@ -538,9 +538,7 @@ export class NotesView {
     this.selectedTag = null;
     const dt = parseLocalIso(ev.startAt);
     const dateLabel = formatFullDateEs(dt);
-    const timeLabel = ev.allDay
-      ? "Todo el día"
-      : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`;
+    const timeLabel = formatEventTimeEs(ev);
     const safeTitle = escapeHtml(ev.title);
     const safeDesc = ev.description
       ? `<p>${escapeHtml(ev.description).replace(/\n/g, "<br>")}</p>`

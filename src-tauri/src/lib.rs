@@ -218,6 +218,7 @@ pub fn run() {
             commands::update_event,
             commands::delete_event,
             commands::complete_event,
+            commands::restore_event,
             commands::snooze_event,
             commands::get_settings,
             commands::update_settings,

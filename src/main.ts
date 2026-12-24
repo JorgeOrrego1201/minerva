@@ -4,7 +4,7 @@ import { CalendarView } from "./calendar/calendarView";
 import { NotesView } from "./editor/notesView";
 import type { AppSettings, ReminderEvent } from "./types";
 import { CommandPalette } from "./utils/commandPalette";
-import { escapeHtml, formatBytes, formatTimeHM, toDateKey } from "./utils/date";
+import { escapeHtml, formatBytes, formatEventTimeEs, toDateKey } from "./utils/date";
 import { confirmDialog, openShortcutsHelpModal, showStatusToast } from "./utils/dialogs";
 import { icons } from "./utils/icons";
 import { playAlertChime } from "./utils/sound";
@@ -306,6 +306,7 @@ class MinervaApp {
       this.showReminderAlertToast(ev);
       void this.calendarView.refresh();
     });
+    await api.notifyUiReady();
 
     await api.onTrayNewNote(() => {
       this.switchTab("notes");
@@ -411,9 +412,7 @@ class MinervaApp {
     const card = document.createElement("div");
     card.className = "alert-toast";
     card.style.setProperty("--ev-color", ev.color);
-    const timeStr = ev.allDay
-      ? "Todo el día"
-      : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`;
+    const timeStr = formatEventTimeEs(ev);
 
     card.innerHTML = `
       <div class="alert-toast-head">
@@ -444,9 +443,8 @@ class MinervaApp {
     });
 
     card.querySelector("[data-complete]")!.addEventListener("click", async () => {
-      await api.completeEvent(ev.id);
       card.remove();
-      await this.calendarView.refresh();
+      await this.calendarView.completeFromAlert(ev);
     });
 
     card.querySelector<HTMLButtonElement>("[data-open-note]")?.addEventListener("click", (e) => {

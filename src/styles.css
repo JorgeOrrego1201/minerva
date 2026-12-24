@@ -1846,6 +1846,15 @@ body.is-resizing-col .split-pane {
   color: #ffffff;
 }
 
+/* Same width as .check-circle, for occurrences that can't be completed yet */
+.check-placeholder {
+  display: inline-flex;
+  justify-content: center;
+  width: 19px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
 .upcoming-info {
   min-width: 0;
   flex: 1;
@@ -2455,6 +2464,38 @@ body.is-resizing-col .split-pane {
   gap: 13px;
 }
 
+/* The reminder form is taller than the minimum window: it scrolls with its buttons in view */
+.event-modal-card {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+}
+
+.event-modal-card .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.event-modal-card .modal-body > * {
+  flex-shrink: 0;
+}
+
+.event-modal-card .modal-footer {
+  position: sticky;
+  bottom: -16px;
+  margin-bottom: -16px;
+  padding-bottom: 16px;
+  background: var(--bg-surface);
+}
+
+.event-modal-card .field-hint {
+  margin: 0;
+}
+
+[data-theme="dark"] .date-time-row input {
+  color-scheme: dark;
+}
+
 .form-field {
   display: flex;
   flex-direction: column;
@@ -2499,10 +2540,10 @@ body.is-resizing-col .split-pane {
   gap: 10px;
 }
 
-.form-row-3 {
+.date-time-row {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 6px;
 }
 
 .allday-row {

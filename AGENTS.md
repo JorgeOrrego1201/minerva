@@ -64,6 +64,7 @@ minerva/
 │   └── utils/
 │       ├── commandPalette.ts        # Paleta rápida global (Ctrl+K) con iconografía SVG
 │       ├── date.ts                  # Fechas locales, formato ES y proyección de recurrencias
+│       ├── recurrence.fixtures.json # Casos de recurrencia que comprueban Rust y TypeScript
 │       ├── dialogs.ts               # Modales propios, toasts con Deshacer/errores y guía F1
 │       ├── icons.ts                 # Iconografía vectorial SVG minimalista
 │       └── sound.ts                 # Tono de alerta con Web Audio API
@@ -83,6 +84,7 @@ minerva/
         ├── quit.rs                  # Cierre seguro: guarda la nota abierta antes de salir
         ├── tray.rs                  # Icono y menú de la bandeja del sistema
         └── db/
+            ├── recurrence.rs        # Cálculo de ocurrencias de una serie
             ├── models.rs            # Structs Serialize/Deserialize (#[serde(rename_all = "camelCase")])
             └── mod.rs               # SQLite, WAL, migraciones, FTS5, snapshots, plantillas, backups y tests
 ```

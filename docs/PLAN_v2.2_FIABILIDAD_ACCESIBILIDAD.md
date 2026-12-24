@@ -86,23 +86,23 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ### 5.1 Modelo de recurrencia
 
-- [ ] **2.1** Añadir a `events`:
+- [x] **2.1** Añadir a `events`:
   - `last_notified_occurrence`: inicio de la última ocurrencia avisada.
   - `recurrence_anchor_day`: día original de las series mensuales.
-- [ ] **2.2** Calcular en cada ciclo la última ocurrencia cuyo aviso ya venció y notificarla si es posterior a `last_notified_occurrence` y está dentro del límite de D2.
-- [ ] **2.3** Calcular cada mes a partir del día original: 31 ene → 28 feb → **31 mar**. Usar la misma regla en Rust y TypeScript.
-- [ ] **2.4** Hacer que posponer afecte solo a la ocurrencia avisada, sin impedir la siguiente.
-- [ ] **2.5** Al completar una serie atrasada, avanzar hasta la primera ocurrencia posterior a la completada. Hoy avanza un solo paso desde la fecha inicial.
-- [ ] **2.6** Hacer que *Deshacer* restaure también el estado de aviso y de posposición, para no repetir la notificación.
-- [ ] **2.7** Migrar las series existentes sin repetir avisos antiguos. Tomar el día actual como día original: si una serie ya pasó del 31 al 28, el dato previo no se puede recuperar y el usuario tendrá que corregirla.
+- [x] **2.2** Calcular en cada ciclo la última ocurrencia cuyo aviso ya venció y notificarla si es posterior a `last_notified_occurrence` y está dentro del límite de D2.
+- [x] **2.3** Calcular cada mes a partir del día original: 31 ene → 28 feb → **31 mar**. Usar la misma regla en Rust y TypeScript.
+- [x] **2.4** Hacer que posponer afecte solo a la ocurrencia avisada, sin impedir la siguiente.
+- [x] **2.5** Al completar una serie atrasada, avanzar hasta la primera ocurrencia posterior a la completada. Hoy avanza un solo paso desde la fecha inicial.
+- [x] **2.6** Hacer que *Deshacer* restaure también el estado de aviso y de posposición, para no repetir la notificación.
+- [x] **2.7** Migrar las series existentes sin repetir avisos antiguos. Tomar el día actual como día original: si una serie ya pasó del 31 al 28, el dato previo no se puede recuperar y el usuario tendrá que corregirla.
 
 ### 5.2 Vistas y formulario
 
-- [ ] **2.8** Sustituir el límite de 200 iteraciones por un salto directo a la primera ocurrencia del rango visible.
-- [ ] **2.9** Mostrar la próxima ocurrencia de cada serie en *Próximos*, y las de los siguientes 30 días en *Agenda*. Completar desde ahí debe actuar sobre la ocurrencia mostrada.
-- [ ] **2.10** Añadir fecha de fin al formulario. Esto permite eventos de varios días y corrige el caso de las 23:00, que propondrá 23:00–00:00 del día siguiente.
-- [ ] **2.11** Adaptar mover, redimensionar y dibujar a eventos que cruzan la medianoche, conservando su duración.
-- [ ] **2.12** Corregir el aviso al editar, que hoy siempre dice "Recordatorio guardado".
+- [x] **2.8** Sustituir el límite de 200 iteraciones por un salto directo a la primera ocurrencia del rango visible.
+- [x] **2.9** Mostrar la próxima ocurrencia de cada serie en *Próximos*, y las de los siguientes 30 días en *Agenda*. Completar desde ahí debe actuar sobre la ocurrencia mostrada.
+- [x] **2.10** Añadir fecha de fin al formulario. Esto permite eventos de varios días y corrige el caso de las 23:00, que propondrá 23:00–00:00 del día siguiente.
+- [x] **2.11** Adaptar mover, redimensionar y dibujar a eventos que cruzan la medianoche, conservando su duración.
+- [x] **2.12** Corregir el aviso al editar, que hoy siempre dice "Recordatorio guardado".
 
 **Pruebas**
 
