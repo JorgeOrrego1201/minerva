@@ -2,6 +2,7 @@ import { api } from "../api";
 import type { Note } from "../types";
 import { escapeHtml } from "../utils/date";
 import { icons } from "../utils/icons";
+import { isModalOpen } from "../utils/modal";
 import { getPlainLanguageBadge } from "./plainEditor";
 import { sanitizeNoteHtml } from "./textOperations";
 
@@ -72,6 +73,7 @@ export class TabsSplitController {
       if (
         e.ctrlKey &&
         e.key === "Tab" &&
+        !isModalOpen() &&
         this.hooks.isViewVisible() &&
         this.openTabIds.length > 1 &&
         activeId
@@ -132,10 +134,12 @@ export class TabsSplitController {
             ? `<span class="tab-mode-dot" title="Estilo Básico">${escapeHtml(getPlainLanguageBadge(n.plainLanguage))}</span>`
             : "";
         return `
-          <div class="note-tab ${isCurrent ? "active" : ""}" data-tab-note="${id}" role="tab" aria-selected="${isCurrent}" title="${escapeHtml(n.title || "Sin título")}">
-            ${badge}
-            <span class="note-tab-title">${escapeHtml(n.title || "Sin título")}</span>
-            <button type="button" class="note-tab-close" data-close-tab="${id}" title="Cerrar pestaña" aria-label="Cerrar pestaña">${icons.close(14)}</button>
+          <div class="note-tab ${isCurrent ? "active" : ""}" data-tab-note="${id}" title="${escapeHtml(n.title || "Sin título")}">
+            <button type="button" class="note-tab-open"${isCurrent ? ' aria-current="true"' : ""}>
+              ${badge}
+              <span class="note-tab-title">${escapeHtml(n.title || "Sin título")}</span>
+            </button>
+            <button type="button" class="note-tab-close" data-close-tab="${id}" title="Cerrar pestaña" aria-label="Cerrar pestaña ${escapeHtml(n.title || "Sin título")}">${icons.close(14)}</button>
           </div>`;
       })
       .join("");

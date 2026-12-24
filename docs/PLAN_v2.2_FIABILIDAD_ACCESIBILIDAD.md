@@ -160,20 +160,20 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ### 8.1 Componente común de modal
 
-- [ ] **5.1** Crear `src/utils/modal.ts` con `<dialog>` y `showModal()`. Debe encargarse de foco inicial, contención, devolución del foco, nombre accesible y cierre.
-- [ ] **5.2** Hacer que `Esc` afecte solo al modal superior. En acciones destructivas, enfocar **Cancelar**.
-- [ ] **5.3** Desactivar los atajos globales mientras haya un modal abierto.
-- [ ] **5.4** Migrar todos los modales: `dialogs.ts`, `eventModal.ts`, Preferencias, paleta, historial, plantillas, `stage2Modals.ts` y `cryptoAndAttachmentsUi.ts`. Comprobar que los avisos siguen visibles por encima de `<dialog>`.
+- [x] **5.1** Crear `src/utils/modal.ts` con `<dialog>` y `showModal()`. Debe encargarse de foco inicial, contención, devolución del foco, nombre accesible y cierre.
+- [x] **5.2** Hacer que `Esc` afecte solo al modal superior. En acciones destructivas, enfocar **Cancelar**.
+- [x] **5.3** Desactivar los atajos globales mientras haya un modal abierto.
+- [x] **5.4** Migrar todos los modales: `dialogs.ts`, `eventModal.ts`, Preferencias, paleta, historial, plantillas, `stage2Modals.ts` y `cryptoAndAttachmentsUi.ts`. Comprobar que los avisos siguen visibles por encima de `<dialog>`.
 
 ### 8.2 Contraste y semántica
 
-- [ ] **5.5** Añadir `--on-accent` y ajustar botón principal, día actual, etiquetas, insignias verdes y eventos de otro mes hasta 4,5:1 en ambos temas.
-- [ ] **5.6** Poner nombre accesible a selectores, botones de cierre y casillas de tareas.
-- [ ] **5.7** Anunciar los avisos con `role="status"` y los errores con `role="alert"`.
-- [ ] **5.8** Aplicar el patrón `combobox` y `listbox` a la paleta. Ignorar tildes al buscar.
-- [ ] **5.9** Indicar la sección activa con `aria-current` y corregir las pestañas con botones anidados.
-- [ ] **5.10** Permitir abrir con teclado los eventos de Semana y Día. Mover y redimensionar ya tendrán alternativa en el formulario.
-- [ ] **5.11** Dar al menos 24 × 24 px, o separación equivalente, a los controles de zoom, tamaño de letra y eventos del mes.
+- [x] **5.5** Añadir `--on-accent` y ajustar botón principal, día actual, etiquetas, insignias verdes y eventos de otro mes hasta 4,5:1 en ambos temas.
+- [x] **5.6** Poner nombre accesible a selectores, botones de cierre y casillas de tareas.
+- [x] **5.7** Anunciar los avisos con `role="status"` y los errores con `role="alert"`.
+- [x] **5.8** Aplicar el patrón `combobox` y `listbox` a la paleta. Ignorar tildes al buscar.
+- [x] **5.9** Indicar la sección activa con `aria-current` y corregir las pestañas con botones anidados.
+- [x] **5.10** Permitir abrir con teclado los eventos de Semana y Día. Mover y redimensionar ya tendrán alternativa en el formulario.
+- [x] **5.11** Dar al menos 24 × 24 px, o separación equivalente, a los controles de zoom, tamaño de letra y eventos del mes.
 
 **Aceptación:** axe no muestra infracciones críticas ni graves en Notas, modo Básico, Mes, Semana, Agenda, Recordatorio, Preferencias y paleta, en ambos temas. Además, se completa con teclado y con Narrador el flujo de crear una nota y un recordatorio.
 

@@ -1,6 +1,7 @@
 import type { Note, ReminderEvent } from "../types";
-import { escapeHtml, formatRelativeDateEs, formatTimeHM } from "./date";
+import { escapeHtml, foldText, formatRelativeDateEs, formatTimeHM } from "./date";
 import { icons } from "./icons";
+import { closeModal, createModal, openModal } from "./modal";
 
 export interface PaletteItem {
   id: string;
@@ -35,7 +36,7 @@ export interface CommandPaletteSources {
 }
 
 export class CommandPalette {
-  private overlay: HTMLElement;
+  private overlay = createModal();
   private sources: CommandPaletteSources;
   private inputEl!: HTMLInputElement;
   private listEl!: HTMLElement;
@@ -45,16 +46,15 @@ export class CommandPalette {
 
   constructor(sources: CommandPaletteSources) {
     this.sources = sources;
-    this.overlay = document.createElement("div");
-    this.overlay.className = "modal-overlay hidden";
     this.overlay.innerHTML = `
-      <div class="palette-card" role="dialog" aria-modal="true" aria-label="Paleta rápida">
+      <div class="palette-card">
         <div class="palette-search-row">
           <span class="palette-icon">${icons.search(16)}</span>
-          <input id="palette-input" class="palette-input" type="text" placeholder="Buscar notas, recordatorios o acciones..." autocomplete="off" />
+          <input id="palette-input" class="palette-input" type="text" placeholder="Buscar notas, recordatorios o acciones..." autocomplete="off" role="combobox" aria-label="Buscar notas, recordatorios o acciones" aria-expanded="true" aria-autocomplete="list" aria-controls="palette-list" />
           <kbd class="palette-kbd">Esc</kbd>
         </div>
-        <div class="palette-list" id="palette-list"></div>
+        <div class="palette-list" id="palette-list" role="listbox" aria-label="Resultados"></div>
+        <div class="sr-only" id="palette-status" role="status"></div>
         <div class="palette-footer">
           <span><kbd class="palette-kbd">↑↓</kbd> navegar</span>
           <span><kbd class="palette-kbd">Enter</kbd> abrir</span>
@@ -62,14 +62,8 @@ export class CommandPalette {
         </div>
       </div>
     `;
-    document.body.appendChild(this.overlay);
-
     this.inputEl = this.overlay.querySelector("#palette-input")!;
     this.listEl = this.overlay.querySelector("#palette-list")!;
-
-    this.overlay.addEventListener("click", (e) => {
-      if (e.target === this.overlay) this.close();
-    });
 
     this.inputEl.addEventListener("input", () => {
       this.selectedIndex = 0;
@@ -77,14 +71,11 @@ export class CommandPalette {
     });
 
     this.inputEl.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        this.close();
-      } else if (e.key === "ArrowDown") {
+      if (e.key === "ArrowDown") {
         e.preventDefault();
         if (this.filtered.length > 0) {
           this.selectedIndex = (this.selectedIndex + 1) % this.filtered.length;
-          this.renderList();
+          this.markActive();
           this.scrollActiveIntoView();
         }
       } else if (e.key === "ArrowUp") {
@@ -92,7 +83,7 @@ export class CommandPalette {
         if (this.filtered.length > 0) {
           this.selectedIndex =
             (this.selectedIndex - 1 + this.filtered.length) % this.filtered.length;
-          this.renderList();
+          this.markActive();
           this.scrollActiveIntoView();
         }
       } else if (e.key === "Enter") {
@@ -107,20 +98,23 @@ export class CommandPalette {
   }
 
   public isOpen(): boolean {
-    return !this.overlay.classList.contains("hidden");
+    return this.overlay.open;
   }
 
   public open(): void {
     this.buildItems();
     this.inputEl.value = "";
     this.selectedIndex = 0;
-    this.overlay.classList.remove("hidden");
     this.filterAndRender();
-    this.inputEl.focus();
+    openModal(this.overlay, {
+      onDismiss: () => this.close(),
+      focus: "#palette-input",
+      label: "Paleta rápida",
+    });
   }
 
   public close(): void {
-    this.overlay.classList.add("hidden");
+    closeModal(this.overlay);
   }
 
   public toggle(): void {
@@ -273,7 +267,7 @@ export class CommandPalette {
       icon: n.isPinned ? icons.pin(14) : icons.fileText(14),
       title: n.title || "Sin título",
       subtitle: `${formatRelativeDateEs(n.updatedAt)} · ${(n.contentPlain || "Vacía").slice(0, 60)}`,
-      keywords: `${n.title} ${n.contentPlain}`.toLowerCase(),
+      keywords: foldText(`${n.title} ${n.contentPlain}`),
       run: () => this.sources.onOpenNote(n.id),
     }));
 
@@ -283,7 +277,7 @@ export class CommandPalette {
       icon: ev.status === "COMPLETED" ? icons.checkCircle(14) : icons.bell(14),
       title: ev.title,
       subtitle: `${ev.startAt.slice(0, 10)} · ${ev.allDay ? "Todo el día" : formatTimeHM(ev.startAt)} · ${ev.category}`,
-      keywords: `${ev.title} ${ev.description} ${ev.category} ${ev.startAt}`.toLowerCase(),
+      keywords: foldText(`${ev.title} ${ev.description} ${ev.category} ${ev.startAt}`),
       run: () => this.sources.onOpenEvent(ev.id),
     }));
 
@@ -291,7 +285,7 @@ export class CommandPalette {
   }
 
   private filterAndRender(): void {
-    const q = this.inputEl.value.trim().toLowerCase();
+    const q = foldText(this.inputEl.value.trim());
     if (!q) {
       // Show quick actions first, plus top recent notes & upcoming reminders
       const actions = this.allItems.filter((i) => i.group === "Acciones");
@@ -302,7 +296,7 @@ export class CommandPalette {
       const terms = q.split(/\s+/);
       this.filtered = this.allItems
         .filter((item) => {
-          const hay = `${item.title} ${item.subtitle} ${item.keywords}`.toLowerCase();
+          const hay = `${foldText(`${item.title} ${item.subtitle}`)} ${item.keywords}`;
           return terms.every((t) => hay.includes(t));
         })
         .slice(0, 24);
@@ -314,7 +308,12 @@ export class CommandPalette {
   }
 
   private renderList(): void {
-    if (this.filtered.length === 0) {
+    const count = this.filtered.length;
+    this.overlay.querySelector("#palette-status")!.textContent = this.inputEl.value.trim()
+      ? count === 1 ? "1 resultado" : `${count} resultados`
+      : "";
+    this.markActive();
+    if (count === 0) {
       this.listEl.innerHTML = `<div class="palette-empty">Sin resultados para "${escapeHtml(this.inputEl.value)}"</div>`;
       return;
     }
@@ -324,27 +323,26 @@ export class CommandPalette {
     this.filtered.forEach((item, idx) => {
       if (item.group !== lastGroup) {
         lastGroup = item.group;
-        rows.push(`<div class="palette-group-label">${item.group}</div>`);
+        rows.push(`<div class="palette-group-label" role="presentation">${item.group}</div>`);
       }
       rows.push(`
-        <button class="palette-item ${idx === this.selectedIndex ? "selected" : ""}" data-pidx="${idx}">
+        <div class="palette-item" role="option" id="palette-opt-${idx}" data-pidx="${idx}">
           <span class="palette-item-icon">${item.icon}</span>
           <div class="palette-item-text">
             <div class="palette-item-title">${escapeHtml(item.title)}</div>
             <div class="palette-item-sub">${escapeHtml(item.subtitle)}</div>
           </div>
-        </button>
+        </div>
       `);
     });
 
     this.listEl.innerHTML = rows.join("");
+    this.markActive();
 
-    this.listEl.querySelectorAll<HTMLButtonElement>("[data-pidx]").forEach((btn) => {
+    this.listEl.querySelectorAll<HTMLElement>("[data-pidx]").forEach((btn) => {
       btn.addEventListener("mouseenter", () => {
         this.selectedIndex = Number(btn.dataset.pidx);
-        this.listEl
-          .querySelectorAll(".palette-item")
-          .forEach((el, i) => el.classList.toggle("selected", i === this.selectedIndex));
+        this.markActive();
       });
       btn.addEventListener("click", () => {
         const item = this.filtered[Number(btn.dataset.pidx)];
@@ -353,6 +351,18 @@ export class CommandPalette {
           item.run();
         }
       });
+    });
+  }
+
+  private markActive(): void {
+    if (this.filtered.length === 0) {
+      this.inputEl.removeAttribute("aria-activedescendant");
+      return;
+    }
+    this.inputEl.setAttribute("aria-activedescendant", `palette-opt-${this.selectedIndex}`);
+    this.listEl.querySelectorAll(".palette-item").forEach((el, i) => {
+      el.classList.toggle("selected", i === this.selectedIndex);
+      el.setAttribute("aria-selected", String(i === this.selectedIndex));
     });
   }
 

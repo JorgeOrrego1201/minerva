@@ -8,6 +8,7 @@ import {
 } from "../types";
 import { escapeHtml, formatBytes } from "./date";
 import { icons } from "./icons";
+import { closeModal, createModal, noticeLayer, openModal } from "./modal";
 import { PLAIN_LANGUAGES } from "../editor/plainEditor";
 
 export interface ConfirmDialogOptions {
@@ -44,13 +45,12 @@ export function friendlyErrorMessage(err: unknown): string {
 
 export function confirmDialog(opts: ConfirmDialogOptions): Promise<boolean> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="alertdialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
           <h3>${escapeHtml(opts.title)}</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <div class="modal-body">
           <p class="dialog-message">${escapeHtml(opts.message)}</p>
@@ -66,42 +66,36 @@ export function confirmDialog(opts: ConfirmDialogOptions): Promise<boolean> {
     `;
 
     const cleanup = (result: boolean) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(result);
     };
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(false);
-    };
 
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(false);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((el) => {
       el.addEventListener("click", () => cleanup(false));
     });
     overlay.querySelector("[data-confirm]")!.addEventListener("click", () => cleanup(true));
 
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    overlay.querySelector<HTMLButtonElement>("[data-confirm]")?.focus();
+    openModal(overlay, {
+      onDismiss: () => cleanup(false),
+      focus: opts.danger ? ".btn[data-cancel]" : "[data-confirm]",
+      alert: true,
+    });
   });
 }
 
 /** Asks what to do with edits that could not be saved. Null keeps the note open. */
 export function unsavedNoteDialog(title: string): Promise<"retry" | "copy" | "discard" | null> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="alertdialog" aria-modal="true" aria-labelledby="unsaved-title" aria-describedby="unsaved-desc">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
-          <h3 id="unsaved-title">No se pudo guardar la nota</h3>
+          <h3>No se pudo guardar la nota</h3>
           <button type="button" class="icon-btn-xs" data-choice="" title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <div class="modal-body">
-          <p class="dialog-message" id="unsaved-desc">Los últimos cambios de "${escapeHtml(title)}" no están guardados. Si los descartas, se perderán.</p>
+          <p class="dialog-message">Los últimos cambios de "${escapeHtml(title)}" no están guardados. Si los descartas, se perderán.</p>
           <div class="modal-footer">
             <button type="button" class="btn btn-danger-ghost" data-choice="discard">Descartar cambios</button>
             <div class="modal-footer-right">
@@ -114,26 +108,17 @@ export function unsavedNoteDialog(title: string): Promise<"retry" | "copy" | "di
     `;
 
     const cleanup = (result: "retry" | "copy" | "discard" | null) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(result);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(null);
-    };
 
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll<HTMLButtonElement>("[data-choice]").forEach((btn) => {
       btn.addEventListener("click", () => {
         cleanup((btn.dataset.choice || null) as "retry" | "copy" | "discard" | null);
       });
     });
 
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    overlay.querySelector<HTMLButtonElement>('[data-choice="retry"]')?.focus();
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: '[data-choice="retry"]', alert: true });
   });
 }
 
@@ -175,13 +160,12 @@ export function folderDialog(
       return getDepth(f.id) < 2;
     });
 
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
           <h3>${isEdit ? "Editar carpeta" : "Nueva carpeta"}</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="folder-dialog-form">
           <div class="form-field">
@@ -205,11 +189,11 @@ export function folderDialog(
               : ""
           }
           <div class="form-field">
-            <label>Color identificador</label>
-            <div class="category-swatches">
+            <span class="field-label">Color identificador</span>
+            <div class="category-swatches" role="group" aria-label="Color identificador">
               ${CATEGORY_PRESETS.map(
                 (p) => `
-                  <button type="button" class="cat-swatch ${selectedColor.toLowerCase() === p.color.toLowerCase() ? "active" : ""}" data-fd-color="${p.color}">
+                  <button type="button" aria-pressed="${selectedColor.toLowerCase() === p.color.toLowerCase()}" class="cat-swatch ${selectedColor.toLowerCase() === p.color.toLowerCase() ? "active" : ""}" data-fd-color="${p.color}">
                     <span class="dot" style="background:${p.color}"></span>
                     <span>${p.name}</span>
                   </button>`
@@ -228,26 +212,21 @@ export function folderDialog(
     `;
 
     const cleanup = (val: { name: string; color: string; parentId: string | null } | null) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(val);
     };
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(null);
-    };
 
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((el) => {
       el.addEventListener("click", () => cleanup(null));
     });
     overlay.querySelectorAll<HTMLButtonElement>("[data-fd-color]").forEach((btn) => {
       btn.addEventListener("click", () => {
         selectedColor = btn.dataset.fdColor!;
-        overlay.querySelectorAll("[data-fd-color]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        overlay.querySelectorAll("[data-fd-color]").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
       });
     });
 
@@ -261,22 +240,19 @@ export function folderDialog(
       cleanup({ name, color: selectedColor, parentId });
     });
 
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    input.focus();
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: "#fd-name" });
     if (isEdit) input.select();
   });
 }
 
 export function linkDialog(currentUrl = ""): Promise<{ url: string; remove?: boolean } | null> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
           <h3>${currentUrl ? "Editar enlace" : "Insertar enlace"}</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="link-dialog-form">
           <div class="form-field">
@@ -297,18 +273,11 @@ export function linkDialog(currentUrl = ""): Promise<{ url: string; remove?: boo
     `;
 
     const cleanup = (val: { url: string; remove?: boolean } | null) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(val);
     };
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(null);
-    };
 
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((el) => {
       el.addEventListener("click", () => cleanup(null));
     });
@@ -327,9 +296,7 @@ export function linkDialog(currentUrl = ""): Promise<{ url: string; remove?: boo
       cleanup({ url });
     });
 
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    input.focus();
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: "#ld-url" });
     input.select();
   });
 }
@@ -344,7 +311,7 @@ export function showStatusToast(
     host = document.createElement("div");
     host.id = "status-toast-host";
     host.className = "status-toast-host";
-    document.body.appendChild(host);
+    noticeLayer().appendChild(host);
   }
 
   const hasAction = Boolean(options.actionLabel && options.onAction);
@@ -354,10 +321,11 @@ export function showStatusToast(
 
   const toast = document.createElement("div");
   toast.className = `status-toast status-toast-${variant}${hasAction || isError ? " status-toast-interactive" : ""}`;
+  toast.setAttribute("role", isError ? "alert" : "status");
   toast.innerHTML = `
     <span class="status-toast-msg">${escapeHtml(displayMsg)}</span>
     ${hasAction ? `<button type="button" class="toast-mini-btn" data-toast-action>${escapeHtml(options.actionLabel!)}</button>` : ""}
-    ${isError || hasAction ? `<button type="button" class="status-toast-close" data-toast-close title="Cerrar">${icons.close(12)}</button>` : ""}
+    ${isError || hasAction ? `<button type="button" class="status-toast-close" data-toast-close title="Cerrar" aria-label="Cerrar">${icons.close(12)}</button>` : ""}
   `;
 
   let removed = false;
@@ -389,18 +357,19 @@ export function showExportSuccessToast(result: ExportResult, labelPrefix = "Expo
     host = document.createElement("div");
     host.id = "status-toast-host";
     host.className = "status-toast-host";
-    document.body.appendChild(host);
+    noticeLayer().appendChild(host);
   }
   const filename = result.path.split(/[\\/]/).pop() || result.path;
   const sizeStr = result.bytesWritten > 0 ? ` (${formatBytes(result.bytesWritten)})` : "";
   const toast = document.createElement("div");
   toast.className = "status-toast status-toast-success status-toast-action";
+  toast.setAttribute("role", "status");
   toast.innerHTML = `
     <div class="toast-action-text">${escapeHtml(labelPrefix)}: <strong>${escapeHtml(filename)}</strong>${escapeHtml(sizeStr)}</div>
     <div class="toast-action-btns">
       <button type="button" class="toast-mini-btn" data-open-file>Abrir archivo</button>
       <button type="button" class="toast-mini-btn" data-reveal-file>Mostrar en carpeta</button>
-      <button type="button" class="status-toast-close" data-toast-close title="Cerrar">${icons.close(12)}</button>
+      <button type="button" class="status-toast-close" data-toast-close title="Cerrar" aria-label="Cerrar">${icons.close(12)}</button>
     </div>
   `;
 
@@ -428,13 +397,12 @@ export function saveTemplateDialog(
   defaultName: string
 ): Promise<{ name: string; description: string; category: string } | null> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
           <h3>Guardar nota como plantilla</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="tpl-save-form">
           <div class="form-field">
@@ -461,16 +429,9 @@ export function saveTemplateDialog(
     `;
 
     const cleanup = (val: { name: string; description: string; category: string } | null) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(val);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(null);
-    };
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((el) => {
       el.addEventListener("click", () => cleanup(null));
     });
@@ -484,9 +445,7 @@ export function saveTemplateDialog(
       const description = overlay.querySelector<HTMLInputElement>("#tpl-desc")!.value.trim();
       cleanup({ name, description, category });
     });
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    nameInput.focus();
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: "#tpl-name" });
     nameInput.select();
   });
 }
@@ -500,13 +459,12 @@ export function batchExportDialog(
   asZip: boolean;
 } | null> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-sm" role="dialog" aria-modal="true">
+      <div class="modal-card modal-card-sm">
         <div class="modal-header">
           <h3>Exportación en lote</h3>
-          <button class="icon-btn-xs" data-cancel title="Cerrar">${icons.close(14)}</button>
+          <button class="icon-btn-xs" data-cancel title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
         </div>
         <form class="modal-body" id="batch-exp-form">
           <div class="form-field">
@@ -549,16 +507,9 @@ export function batchExportDialog(
     const cleanup = (
       val: { folderId: string | null; format: Exclude<ExportFormat, "pdf">; asZip: boolean } | null
     ) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(val);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cleanup(null);
-    };
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((el) => {
       el.addEventListener("click", () => cleanup(null));
     });
@@ -570,8 +521,7 @@ export function batchExportDialog(
       const asZip = overlay.querySelector<HTMLInputElement>("#be-zip")!.checked;
       cleanup({ folderId, format, asZip });
     });
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: "#be-scope" });
   });
 }
 
@@ -583,20 +533,19 @@ export interface NewNoteStyleChoice {
 
 export function newNoteStyleDialog(): Promise<NewNoteStyleChoice | null> {
   return new Promise((resolve) => {
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
+    const overlay = createModal();
     overlay.innerHTML = `
-      <div class="modal-card modal-card-md" role="dialog" aria-modal="true" aria-label="Elegir estilo de nueva nota">
+      <div class="modal-card modal-card-md">
         <div class="modal-header">
           <div class="modal-title-inline">
             ${icons.notes(16)}
             <h3>¿Cómo quieres crear esta nota en blanco?</h3>
           </div>
-          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar (Esc)">${icons.close(15)}</button>
+          <button type="button" class="icon-btn-xs" data-cancel title="Cerrar (Esc)" aria-label="Cerrar">${icons.close(15)}</button>
         </div>
         <div class="modal-body">
           <div class="note-style-cards">
-            <div class="note-style-card" data-pick-mode="plain" tabindex="0" role="button">
+            <div class="note-style-card" data-pick-mode="plain">
               <div class="nsc-head">
                 <span class="nsc-icon nsc-icon-plain">${icons.terminal(20)}</span>
                 <kbd class="palette-kbd">1</kbd>
@@ -611,10 +560,10 @@ export function newNoteStyleDialog(): Promise<NewNoteStyleChoice | null> {
                   ).join("")}
                 </select>
               </div>
-              <span class="nsc-cta">Crear nota básica →</span>
+              <button type="button" class="nsc-cta">Crear nota básica <span aria-hidden="true">→</span></button>
             </div>
 
-            <div class="note-style-card" data-pick-mode="rich" tabindex="0" role="button">
+            <div class="note-style-card" data-pick-mode="rich">
               <div class="nsc-head">
                 <span class="nsc-icon nsc-icon-rich">${icons.notes(20)}</span>
                 <kbd class="palette-kbd">2</kbd>
@@ -624,7 +573,7 @@ export function newNoteStyleDialog(): Promise<NewNoteStyleChoice | null> {
               <div class="nsc-badges">
                 <span>Tipografía</span><span>Tablas</span><span>Imágenes</span><span>Checklists</span>
               </div>
-              <span class="nsc-cta">Crear documento completo →</span>
+              <button type="button" class="nsc-cta">Crear documento completo <span aria-hidden="true">→</span></button>
             </div>
           </div>
 
@@ -640,8 +589,7 @@ export function newNoteStyleDialog(): Promise<NewNoteStyleChoice | null> {
     const rememberCheck = overlay.querySelector<HTMLInputElement>("#nsc-remember")!;
 
     const cleanup = (val: NewNoteStyleChoice | null) => {
-      document.removeEventListener("keydown", onKey);
-      overlay.remove();
+      closeModal(overlay);
       resolve(val);
     };
 
@@ -654,11 +602,6 @@ export function newNoteStyleDialog(): Promise<NewNoteStyleChoice | null> {
     };
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        cleanup(null);
-        return;
-      }
       if (document.activeElement === langSelect) return;
       if (e.key === "1") {
         e.preventDefault();
@@ -669,9 +612,6 @@ export function newNoteStyleDialog(): Promise<NewNoteStyleChoice | null> {
       }
     };
 
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) cleanup(null);
-    });
     overlay.querySelectorAll("[data-cancel]").forEach((el) => {
       el.addEventListener("click", () => cleanup(null));
     });
@@ -681,40 +621,32 @@ export function newNoteStyleDialog(): Promise<NewNoteStyleChoice | null> {
     overlay.querySelectorAll<HTMLElement>("[data-pick-mode]").forEach((card) => {
       const mode = card.dataset.pickMode as NoteEditorMode;
       card.addEventListener("click", () => pick(mode));
-      card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          pick(mode);
-        }
-      });
     });
 
-    document.addEventListener("keydown", onKey);
-    document.body.appendChild(overlay);
-    overlay.querySelector<HTMLElement>('[data-pick-mode="rich"]')?.focus();
+    overlay.addEventListener("keydown", onKey);
+    openModal(overlay, { onDismiss: () => cleanup(null), focus: '[data-pick-mode="rich"] .nsc-cta' });
   });
 }
 
 export function openShortcutsHelpModal(): void {
-  const existing = document.querySelector("#minerva-help-overlay");
+  const existing = document.querySelector<HTMLDialogElement>("#minerva-help-overlay");
   if (existing) {
-    existing.remove();
+    closeModal(existing);
     return;
   }
 
-  const overlay = document.createElement("div");
+  const overlay = createModal();
   overlay.id = "minerva-help-overlay";
-  overlay.className = "modal-overlay";
   overlay.innerHTML = `
-    <div class="modal-card modal-card-md" role="dialog" aria-modal="true" aria-label="Guía rápida y atajos de teclado">
+    <div class="modal-card modal-card-md">
       <div class="modal-header">
         <div class="modal-title-inline">
           ${icons.helpCircle(16)}
           <h3>Guía rápida y atajos de Minerva</h3>
         </div>
-        <button type="button" class="icon-btn-xs" data-help-close title="Cerrar">${icons.close(15)}</button>
+        <button type="button" class="icon-btn-xs" data-help-close title="Cerrar" aria-label="Cerrar">${icons.close(15)}</button>
       </div>
-      <div class="modal-body help-modal-body">
+      <div class="modal-body help-modal-body" tabindex="0">
         <div class="help-section">
           <h4>Navegación general</h4>
           <div class="help-shortcuts-grid">
@@ -758,16 +690,8 @@ export function openShortcutsHelpModal(): void {
   `;
 
   const close = () => {
-    document.removeEventListener("keydown", onKey);
-    overlay.remove();
+    closeModal(overlay);
   };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") close();
-  };
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
   overlay.querySelector("[data-help-close]")!.addEventListener("click", close);
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(overlay);
+  openModal(overlay, { onDismiss: close });
 }

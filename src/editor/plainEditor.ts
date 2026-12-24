@@ -174,7 +174,7 @@ export class PlainCodeEditor {
       <div class="plain-toolbar" id="plain-toolbar">
         <div class="tb-group">
           <span class="plain-mode-pill">${icons.terminal(13)} <span>Modo Básico</span></span>
-          <select id="plain-lang-select" class="select-compact plain-lang-select" title="Lenguaje / resaltado de sintaxis">
+          <select id="plain-lang-select" class="select-compact plain-lang-select" title="Lenguaje / resaltado de sintaxis" aria-label="Lenguaje / resaltado de sintaxis">
             ${PLAIN_LANGUAGES.map(
               (l) => `<option value="${l.value}">${escapeHtml(l.label)}</option>`
             ).join("")}
@@ -184,7 +184,7 @@ export class PlainCodeEditor {
         <div class="tb-group">
           <button type="button" class="tb-btn" id="btn-plain-wrap" title="Ajuste de línea (Word Wrap)">${icons.wrapText(14)}</button>
           <button type="button" class="tb-btn" id="btn-plain-invisibles" title="Mostrar caracteres invisibles (espacios y saltos ¶)">${icons.pilcrow(14)}</button>
-          <select id="plain-tab-select" class="select-compact-xs" title="Tamaño de sangría con Tab">
+          <select id="plain-tab-select" class="select-compact-xs" title="Tamaño de sangría con Tab" aria-label="Tamaño de sangría con Tab">
             <option value="2">Tab: 2 esp</option>
             <option value="4">Tab: 4 esp</option>
             <option value="tab">Tab: real</option>

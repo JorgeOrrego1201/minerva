@@ -956,13 +956,13 @@ export class NotesView {
               <button class="btn-link danger-link hidden" id="btn-empty-trash">Vaciar papelera</button>
             </div>
             <div class="notes-filter-bar" id="notes-filter-bar">
-              <select id="notes-sort-select" class="select-compact-xs" title="Ordenar lista de notas">
+              <select id="notes-sort-select" class="select-compact-xs" title="Ordenar lista de notas" aria-label="Ordenar lista de notas">
                 <option value="updated">Recientes</option>
                 <option value="created">Creación</option>
                 <option value="title">Título A–Z</option>
                 <option value="mode">Por estilo</option>
               </select>
-              <select id="notes-filter-select" class="select-compact-xs" title="Filtrar notas">
+              <select id="notes-filter-select" class="select-compact-xs" title="Filtrar notas" aria-label="Filtrar notas">
                 <option value="all">Todas</option>
                 <option value="rich">Completo</option>
                 <option value="plain">Básico</option>
@@ -997,7 +997,7 @@ export class NotesView {
           </div>
 
           <div class="editor-pane hidden" id="editor-pane">
-            <div class="notes-tabs-bar hidden" id="notes-tabs-bar" role="tablist" aria-label="Notas abiertas"></div>
+            <div class="notes-tabs-bar hidden" id="notes-tabs-bar" role="group" aria-label="Notas abiertas"></div>
 
             <div class="trash-banner hidden" id="trash-banner">
               <span>Esta nota está en la papelera (solo lectura).</span>
@@ -1022,9 +1022,9 @@ export class NotesView {
 
             <div class="editor-topbar">
               <button class="icon-btn sidebar-toggle-btn" data-toggle-notes-sidebar title="Ocultar panel de notas (Ctrl+\\)">${icons.panelLeft(16)}</button>
-              <input id="note-title-input" class="note-title-input" type="text" placeholder="Sin título..." lang="es" />
+              <input id="note-title-input" class="note-title-input" type="text" placeholder="Sin título..." aria-label="Título de la nota" lang="es" />
               <div class="editor-topbar-actions">
-                <select id="note-folder-select" class="select-compact" title="Carpeta"></select>
+                <select id="note-folder-select" class="select-compact" title="Carpeta" aria-label="Carpeta"></select>
                 <button class="icon-btn" id="btn-pin-note" title="Fijar nota">${icons.pin(16)}</button>
                 <button class="icon-btn" id="btn-lock-note" title="Bloquear en modo solo lectura">${icons.unlock(16)}</button>
                 <button class="icon-btn btn-icon-badge" id="btn-toggle-comments" title="Comentarios marginales de la nota">
@@ -1410,7 +1410,7 @@ export class NotesView {
               <input id="replace-input" type="text" placeholder="Reemplazar por..." />
               <button type="button" class="btn btn-sm btn-ghost" id="btn-replace-one">Reemplazar</button>
               <button type="button" class="btn btn-sm btn-ghost" id="btn-replace-all">Todos</button>
-              <button type="button" class="icon-btn-xs" id="btn-close-find" title="Cerrar (Esc)">${icons.close(16)}</button>
+              <button type="button" class="icon-btn-xs" id="btn-close-find" title="Cerrar (Esc)" aria-label="Cerrar">${icons.close(16)}</button>
             </div>
 
             <div class="editor-body-row">
@@ -2864,7 +2864,9 @@ export class NotesView {
       this.closeNoteContextMenu();
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") this.closeNoteContextMenu();
+      if (e.key !== "Escape") return;
+      this.closeNoteContextMenu();
+      closeAllPopovers();
     });
     this.notesListEl.addEventListener("scroll", () => this.closeNoteContextMenu());
   }

@@ -3,33 +3,33 @@ import type { NoteTemplate } from "../types";
 import { escapeHtml } from "../utils/date";
 import { confirmDialog, showStatusToast } from "../utils/dialogs";
 import { icons } from "../utils/icons";
+import { closeModal, createModal, openModal } from "../utils/modal";
 
 export async function openTemplatesGalleryModal(
   onPickTemplate: (tpl: NoteTemplate) => Promise<void>
 ): Promise<void> {
   let templates = await api.listTemplates();
 
-  const overlay = document.createElement("div");
-  overlay.className = "modal-overlay";
+  const overlay = createModal();
+  // Redrawn on its own: notices are placed next to it, inside the dialog
+  const content = document.createElement("div");
+  content.className = "modal-content";
+  overlay.appendChild(content);
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") close();
-  };
 
   const close = () => {
-    document.removeEventListener("keydown", onKey);
-    overlay.remove();
+    closeModal(overlay);
   };
 
   const render = () => {
-    overlay.innerHTML = `
-      <div class="modal-card modal-card-md" role="dialog" aria-modal="true">
+    content.innerHTML = `
+      <div class="modal-card modal-card-md">
         <div class="modal-header">
           <div class="modal-title-inline">
             ${icons.templates(16)}
             <h3>Plantillas de notas</h3>
           </div>
-          <button type="button" class="icon-btn-xs" data-tpl-close title="Cerrar">${icons.close(15)}</button>
+          <button type="button" class="icon-btn-xs" data-tpl-close title="Cerrar" aria-label="Cerrar">${icons.close(15)}</button>
         </div>
         <div class="modal-body">
           <p class="tpl-intro">Elige una plantilla para crear una nota nueva o guarda cualquiera de tus notas como plantilla desde el menú superior.</p>
@@ -37,16 +37,16 @@ export async function openTemplatesGalleryModal(
             ${templates
               .map(
                 (t) => `
-                  <div class="tpl-card" data-tpl-use="${t.id}" role="button" tabindex="0">
+                  <div class="tpl-card" data-tpl-use="${t.id}">
                     <div class="tpl-card-head">
                       <span class="tpl-cat">${escapeHtml(t.category)}</span>
                       ${
                         !t.isBuiltin
-                          ? `<button type="button" class="icon-btn-xs tpl-del" data-tpl-del="${t.id}" title="Eliminar plantilla">${icons.trash(13)}</button>`
+                          ? `<button type="button" class="icon-btn-xs tpl-del" data-tpl-del="${t.id}" title="Eliminar plantilla" aria-label="Eliminar plantilla ${escapeHtml(t.name)}">${icons.trash(13)}</button>`
                           : ""
                       }
                     </div>
-                    <div class="tpl-card-title">${escapeHtml(t.name)}</div>
+                    <button type="button" class="tpl-card-title">${escapeHtml(t.name)}</button>
                     <p class="tpl-card-desc">${escapeHtml(t.description || "Plantilla personalizada")}</p>
                   </div>`
               )
@@ -86,20 +86,10 @@ export async function openTemplatesGalleryModal(
         await onPickTemplate(tpl);
       };
       card.addEventListener("click", () => void trigger());
-      card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          void trigger();
-        }
-      });
     });
   };
 
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
 
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(overlay);
   render();
+  openModal(overlay, { onDismiss: close, focus: ".tpl-card-title" });
 }

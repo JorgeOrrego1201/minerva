@@ -54,6 +54,19 @@ interface PositionedEvent {
   totalCols: number;
 }
 
+// Month view sizes in styles.css: weekday row, padding and header of a cell, and chip plus gap
+const MONTH_WEEKDAYS_HEIGHT = 32;
+const MONTH_CELL_CHROME = 38;
+const MONTH_CHIP_STEP = 24;
+
+function eventLabel(ev: ReminderEvent): string {
+  const extras = [
+    ev.recurrenceRule !== "NONE" ? "se repite" : "",
+    ev.status === "COMPLETED" ? "completado" : "",
+  ].filter(Boolean);
+  return [ev.title, formatEventTimeEs(ev), ...extras].join(", ");
+}
+
 export class CalendarView {
   private root: HTMLElement;
   private events: ReminderEvent[] = [];
@@ -72,6 +85,7 @@ export class CalendarView {
   /** Day the dragged month chip was picked from; it may not be the first day of the event. */
   private dragOriginDay: string | null = null;
   private sidebarCollapsed = false;
+  private renderedMonthRows = 0;
 
   private layoutEl!: HTMLElement;
   private sidebarToggleBtn!: HTMLButtonElement;
@@ -217,18 +231,18 @@ export class CalendarView {
               <button class="icon-btn sidebar-toggle-btn" id="btn-toggle-cal-sidebar" title="Ocultar panel del calendario (Ctrl+\\)">${icons.panelLeft(16)}</button>
               <button class="btn btn-ghost btn-sm" id="btn-cal-today">Hoy</button>
               <div class="nav-arrows">
-                <button class="icon-btn" id="btn-cal-prev" title="Anterior">${icons.chevronLeft(16)}</button>
-                <button class="icon-btn" id="btn-cal-next" title="Siguiente">${icons.chevronRight(16)}</button>
+                <button class="icon-btn" id="btn-cal-prev" title="Anterior" aria-label="Anterior">${icons.chevronLeft(16)}</button>
+                <button class="icon-btn" id="btn-cal-next" title="Siguiente" aria-label="Siguiente">${icons.chevronRight(16)}</button>
               </div>
-              <h2 class="cal-range-title" id="cal-range-title"></h2>
+              <h1 class="cal-range-title" id="cal-range-title"></h1>
             </div>
 
             <div class="cal-actions-group">
-              <div class="segmented-control" id="view-switcher">
-                <button class="seg-btn active" data-view="month">Mes</button>
-                <button class="seg-btn" data-view="week">Semana</button>
-                <button class="seg-btn" data-view="day">Día</button>
-                <button class="seg-btn" data-view="agenda">Agenda</button>
+              <div class="segmented-control" id="view-switcher" role="group" aria-label="Vista del calendario">
+                <button class="seg-btn active" data-view="month" aria-pressed="true">Mes</button>
+                <button class="seg-btn" data-view="week" aria-pressed="false">Semana</button>
+                <button class="seg-btn" data-view="day" aria-pressed="false">Día</button>
+                <button class="seg-btn" data-view="agenda" aria-pressed="false">Agenda</button>
               </div>
             </div>
           </header>
@@ -252,6 +266,10 @@ export class CalendarView {
     });
 
     this.sidebarToggleBtn.addEventListener("click", () => this.toggleSidebar());
+    window.addEventListener("resize", () => {
+      if (this.viewMode !== "month" || this.mainBodyEl.clientHeight === 0) return;
+      if (this.monthCellRows() !== this.renderedMonthRows) this.renderMainView();
+    });
     try {
       this.sidebarCollapsed = localStorage.getItem("minerva.calSidebarCollapsed") === "true";
     } catch {
@@ -291,6 +309,7 @@ export class CalendarView {
     this.viewMode = mode;
     this.root.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((b) => {
       b.classList.toggle("active", b.dataset.view === mode);
+      b.setAttribute("aria-pressed", String(b.dataset.view === mode));
     });
     this.renderMainView();
   }
@@ -350,8 +369,8 @@ export class CalendarView {
       <div class="mini-cal-header">
         <span class="mini-cal-title">${MONTHS_ES[month]} ${year}</span>
         <div class="mini-cal-arrows">
-          <button class="icon-btn-xs" id="mini-prev" title="Mes anterior">${icons.chevronLeft(14)}</button>
-          <button class="icon-btn-xs" id="mini-next" title="Mes siguiente">${icons.chevronRight(14)}</button>
+          <button class="icon-btn-xs" id="mini-prev" title="Mes anterior" aria-label="Mes anterior">${icons.chevronLeft(14)}</button>
+          <button class="icon-btn-xs" id="mini-next" title="Mes siguiente" aria-label="Mes siguiente">${icons.chevronRight(14)}</button>
         </div>
       </div>
       <div class="mini-cal-weekdays">
@@ -366,7 +385,7 @@ export class CalendarView {
             const isSelected = isSameDay(d, this.focusDate);
             const hasEvent = daysWithEvents.has(key);
             return `
-              <button class="mini-day ${otherMonth ? "muted" : ""} ${isToday ? "today" : ""} ${isSelected ? "selected" : ""}" data-mini-date="${key}">
+              <button class="mini-day ${otherMonth ? "muted" : ""} ${isToday ? "today" : ""} ${isSelected ? "selected" : ""}" data-mini-date="${key}" aria-label="${escapeHtml(formatFullDateEs(d).toLowerCase())}${hasEvent ? ", con recordatorios" : ""}"${isSelected ? ' aria-current="date"' : ""}>
                 <span>${d.getDate()}</span>
                 ${hasEvent ? `<span class="mini-dot"></span>` : ""}
               </button>`;
@@ -418,13 +437,13 @@ export class CalendarView {
         return `
           <div class="upcoming-item" data-up-id="${ev.id}">
             <button class="check-circle" data-complete-id="${ev.id}" data-occ="${ev.startAt}" title="Completar" aria-label="Completar ${escapeHtml(ev.title)}">✓</button>
-            <div class="upcoming-info">
-              <div class="upcoming-title">${escapeHtml(ev.title)}</div>
-              <div class="upcoming-meta">
+            <button type="button" class="upcoming-info">
+              <span class="upcoming-title">${escapeHtml(ev.title)}</span>
+              <span class="upcoming-meta">
                 <span class="dot" style="background:${escapeHtml(ev.color)}"></span>
                 <span>${dateLabel} · ${timeLabel}</span>
-              </div>
-            </div>
+              </span>
+            </button>
           </div>`;
       })
       .join("");
@@ -475,12 +494,23 @@ export class CalendarView {
 
   // ==================== MONTH VIEW (WITH RECURRING PROJECTION) ====================
 
+  /** Chips that fit in a month cell with the current window height. */
+  private monthCellRows(): number {
+    const height = this.mainBodyEl.clientHeight;
+    if (height === 0) return 4;
+    const cell = (height - MONTH_WEEKDAYS_HEIGHT) / 6;
+    return Math.min(8, Math.max(2, Math.floor((cell - MONTH_CELL_CHROME) / MONTH_CHIP_STEP)));
+  }
+
   private renderMonthView(events: ReminderEvent[]): void {
     const year = this.focusDate.getFullYear();
     const month = this.focusDate.getMonth();
     const days = buildMonthGrid(year, month);
     const today = new Date();
     const expanded = expandRecurringEventsForRange(events, days[0], days[days.length - 1]);
+
+    const rows = this.monthCellRows();
+    this.renderedMonthRows = rows;
 
     this.mainBodyEl.innerHTML = `
       <div class="month-view">
@@ -494,7 +524,8 @@ export class CalendarView {
               const other = d.getMonth() !== month;
               const isToday = isSameDay(d, today);
               const dayEvents = this.eventsForDay(key, expanded);
-              const visible = dayEvents.slice(0, 3);
+              // The "+N más" link takes one of the rows
+              const visible = dayEvents.slice(0, dayEvents.length > rows ? rows - 1 : rows);
               const overflow = dayEvents.length - visible.length;
               return `
                 <div class="month-cell ${other ? "other-month" : ""} ${isToday ? "is-today" : ""}" data-cell-date="${key}">
@@ -514,13 +545,13 @@ export class CalendarView {
                           <button class="event-chip ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${ev.id}" draggable="${!projected}" style="--ev-color:${escapeHtml(ev.color)}" title="${escapeHtml(tip)}">
                             ${timeTxt}
                             <span class="chip-title">${escapeHtml(ev.title)}</span>
-                            ${ev.recurrenceRule !== "NONE" ? `<span class="chip-rec">↻</span>` : ""}
+                            ${ev.recurrenceRule !== "NONE" ? `<span class="chip-rec" aria-hidden="true">↻</span><span class="sr-only">se repite</span>` : ""}
                           </button>`;
                       })
                       .join("")}
                     ${
                       overflow > 0
-                        ? `<button class="overflow-link" data-overflow-date="${key}">+${overflow} más</button>`
+                        ? `<button class="overflow-link" data-overflow-date="${key}" aria-label="Ver ${overflow} más del ${escapeHtml(formatFullDateEs(d).toLowerCase())}">+${overflow} más</button>`
                         : ""
                     }
                   </div>
@@ -644,7 +675,7 @@ export class CalendarView {
                 const completed = p.ev.status === "COMPLETED";
                 const projected = Boolean(p.ev.isProjected);
                 return `
-                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${p.ev.id}" draggable="${!projected && p.startsHere}"
+                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""}" role="button" tabindex="0" aria-label="${escapeHtml(eventLabel(p.ev))}" data-ev-id="${p.ev.id}" draggable="${!projected && p.startsHere}"
                        style="top:${p.topPx}px;height:${p.heightPx}px;left:calc(${leftPct}% + 2px);width:calc(${widthPct}% - 4px);--ev-color:${escapeHtml(p.ev.color)}">
                     <div class="teb-title">${escapeHtml(p.ev.title)}</div>
                     <div class="teb-time">${formatEventTimeEs(p.ev)}${p.ev.recurrenceRule !== "NONE" ? " · ↻" : ""}</div>
@@ -749,6 +780,13 @@ export class CalendarView {
         const ev = this.events.find((x) => x.id === el.dataset.evId);
         if (ev) this.openCreateModal({ event: ev });
       });
+      if (el.getAttribute("role") === "button") {
+        el.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          el.click();
+        });
+      }
 
       el.addEventListener("dragstart", (e) => {
         if (el.getAttribute("draggable") !== "true") {
@@ -978,10 +1016,10 @@ export class CalendarView {
     this.mainBodyEl.innerHTML = `
       <div class="agenda-view">
         <div class="agenda-toolbar">
-          <div class="segmented-control">
-            <button class="seg-btn ${this.agendaFilter === "pending" ? "active" : ""}" data-af="pending">Pendientes</button>
-            <button class="seg-btn ${this.agendaFilter === "completed" ? "active" : ""}" data-af="completed">Completados</button>
-            <button class="seg-btn ${this.agendaFilter === "all" ? "active" : ""}" data-af="all">Todos</button>
+          <div class="segmented-control" role="group" aria-label="Filtrar recordatorios">
+            <button class="seg-btn ${this.agendaFilter === "pending" ? "active" : ""}" data-af="pending" aria-pressed="${this.agendaFilter === "pending"}">Pendientes</button>
+            <button class="seg-btn ${this.agendaFilter === "completed" ? "active" : ""}" data-af="completed" aria-pressed="${this.agendaFilter === "completed"}">Completados</button>
+            <button class="seg-btn ${this.agendaFilter === "all" ? "active" : ""}" data-af="all" aria-pressed="${this.agendaFilter === "all"}">Todos</button>
           </div>
         </div>
         <div class="agenda-list">
@@ -995,7 +1033,7 @@ export class CalendarView {
                     const dayItems = groups.get(dateKey)!;
                     return `
                       <div class="agenda-group">
-                        <div class="agenda-date-heading">${formatFullDateEs(dateObj)}</div>
+                        <h2 class="agenda-date-heading">${formatFullDateEs(dateObj)}</h2>
                         ${dayItems
                           .map((ev) => {
                             const completed = ev.status === "COMPLETED";
@@ -1012,7 +1050,7 @@ export class CalendarView {
                                 }
                                 <span class="agenda-color-bar" style="background:${escapeHtml(ev.color)}"></span>
                                 <div class="agenda-card-main">
-                                  <div class="agenda-card-title">${escapeHtml(ev.title)}</div>
+                                  <button type="button" class="agenda-card-title">${escapeHtml(ev.title)}</button>
                                   ${ev.description ? `<div class="agenda-card-desc">${escapeHtml(ev.description)}</div>` : ""}
                                   <div class="agenda-card-badges">
                                     <span class="badge">${formatEventTimeEs(ev)}</span>
@@ -1037,6 +1075,7 @@ export class CalendarView {
       btn.addEventListener("click", () => {
         this.agendaFilter = btn.dataset.af as "pending" | "completed" | "all";
         this.renderMainView();
+        this.mainBodyEl.querySelector<HTMLElement>(`[data-af="${this.agendaFilter}"]`)?.focus();
       });
     });
 

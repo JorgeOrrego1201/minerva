@@ -16,6 +16,7 @@
   --border-strong: #adb9cc;
   --accent: #4338ca;
   --accent-hover: #3730a3;
+  --on-accent: #ffffff;
   --accent-soft: rgba(67, 56, 202, 0.11);
   --danger: #dc2626;
   --danger-soft: rgba(220, 38, 38, 0.12);
@@ -47,7 +48,8 @@
   --border: rgba(203, 213, 225, 0.13);
   --border-strong: rgba(203, 213, 225, 0.24);
   --accent: #818cf8;
-  --accent-hover: #6366f1;
+  --accent-hover: #a5b4fc;
+  --on-accent: #0a0d14;
   --accent-soft: rgba(129, 140, 248, 0.18);
   --danger: #f87171;
   --danger-soft: rgba(248, 113, 113, 0.18);
@@ -103,6 +105,16 @@ body,
 
 .hidden {
   display: none !important;
+}
+
+/* Only for screen readers */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* ==================== FLUID ANIMATIONS ==================== */
@@ -310,7 +322,7 @@ body,
   height: 17px;
   padding: 0 5px;
   border-radius: 999px;
-  background: #ef4444;
+  background: #dc2626;
   color: #ffffff;
   font-size: 10px;
   font-weight: 700;
@@ -385,7 +397,7 @@ body,
 
 .btn-primary {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   box-shadow: 0 1px 2px rgba(79, 70, 229, 0.25);
 }
 
@@ -405,7 +417,7 @@ body,
 
 .btn-danger {
   background: var(--danger);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .btn-danger:hover {
@@ -692,7 +704,7 @@ body.is-resizing-col .split-pane {
   border-radius: 50%;
   border: none;
   background: var(--danger);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 11px;
   line-height: 1;
   cursor: pointer;
@@ -1210,7 +1222,7 @@ body.is-resizing-col .split-pane {
 .fsc-step,
 .fsc-chevron {
   height: 100%;
-  width: 22px;
+  width: 24px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -1230,7 +1242,6 @@ body.is-resizing-col .split-pane {
 
 .fsc-chevron {
   border-left: 1px solid var(--border);
-  width: 20px;
 }
 
 .fsc-input {
@@ -1758,7 +1769,7 @@ body.is-resizing-col .split-pane {
 
 .mini-day.today {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 700;
 }
 
@@ -1772,7 +1783,7 @@ body.is-resizing-col .split-pane {
 }
 
 .mini-day.today .mini-dot {
-  background: #ffffff;
+  background: var(--on-accent);
 }
 
 .cal-sidebar-section {
@@ -1823,8 +1834,8 @@ body.is-resizing-col .split-pane {
 }
 
 .check-circle {
-  width: 19px;
-  height: 19px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   border: 1.5px solid var(--border-strong);
   background: transparent;
@@ -1841,8 +1852,8 @@ body.is-resizing-col .split-pane {
 
 .check-circle:hover,
 .check-circle.checked {
-  border-color: #059669;
-  background: #059669;
+  border-color: #047857;
+  background: #047857;
   color: #ffffff;
 }
 
@@ -1850,7 +1861,7 @@ body.is-resizing-col .split-pane {
 .check-placeholder {
   display: inline-flex;
   justify-content: center;
-  width: 19px;
+  width: 24px;
   flex-shrink: 0;
   color: var(--text-muted);
 }
@@ -1858,9 +1869,17 @@ body.is-resizing-col .split-pane {
 .upcoming-info {
   min-width: 0;
   flex: 1;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .upcoming-title {
+  display: block;
   font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -2003,7 +2022,14 @@ body.is-resizing-col .split-pane {
 
 .month-cell.other-month {
   background: var(--bg-subtle);
-  opacity: 0.55;
+}
+
+.other-month .day-number {
+  color: var(--text-muted);
+}
+
+.other-month .event-chip {
+  color: var(--text-secondary);
 }
 
 .month-cell.drop-target {
@@ -2030,13 +2056,13 @@ body.is-resizing-col .split-pane {
 
 .today-badge {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .month-cell-events {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -2050,7 +2076,9 @@ body.is-resizing-col .split-pane {
   background: color-mix(in srgb, var(--ev-color, var(--accent)) 13%, transparent);
   color: var(--text-primary);
   border-radius: 5px;
-  padding: 3px 6px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0 6px;
   font-size: 11.5px;
   text-align: left;
   cursor: pointer;
@@ -2063,14 +2091,13 @@ body.is-resizing-col .split-pane {
 }
 
 .event-chip.completed {
-  opacity: 0.5;
+  color: var(--text-muted);
   text-decoration: line-through;
 }
 
 .event-chip.projected,
 .time-event-block.projected {
   border-left-style: dashed;
-  opacity: 0.85;
 }
 
 .event-chip.dragging,
@@ -2104,7 +2131,9 @@ body.is-resizing-col .split-pane {
   font-size: 11px;
   font-weight: 600;
   text-align: left;
-  padding: 1px 4px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0 4px;
   cursor: pointer;
 }
 
@@ -2267,7 +2296,8 @@ body.is-resizing-col .split-pane {
 }
 
 .time-event-block.completed {
-  opacity: 0.5;
+  background: var(--bg-surface);
+  color: var(--text-muted);
   text-decoration: line-through;
 }
 
@@ -2344,6 +2374,7 @@ body.is-resizing-col .split-pane {
   font-weight: 700;
   color: var(--text-secondary);
   text-transform: capitalize;
+  margin-top: 0;
   margin-bottom: 8px;
 }
 
@@ -2383,6 +2414,13 @@ body.is-resizing-col .split-pane {
 }
 
 .agenda-card-title {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   font-size: 14px;
   font-weight: 700;
 }
@@ -2426,6 +2464,30 @@ body.is-resizing-col .split-pane {
   z-index: 100;
   padding: 16px;
   animation: overlayIn 160ms ease-out;
+}
+
+/* It is the <dialog> itself, stretched over the window */
+dialog.modal-overlay {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
+  outline: none;
+}
+
+dialog.modal-overlay:not([open]) {
+  display: none;
+}
+
+dialog.modal-overlay::backdrop {
+  background: none;
+}
+
+.modal-content {
+  display: contents;
 }
 
 .modal-card {
@@ -2502,7 +2564,8 @@ body.is-resizing-col .split-pane {
   gap: 5px;
 }
 
-.form-field label {
+.form-field label,
+.field-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -2898,7 +2961,7 @@ body.is-resizing-col .split-pane {
 }
 
 .status-toast-success {
-  background: #059669;
+  background: #047857;
 }
 
 .status-toast-error {
@@ -3073,6 +3136,11 @@ body.is-resizing-col .split-pane {
   background: var(--accent-soft);
   padding: 1px 6px;
   border-radius: 999px;
+}
+
+/* On a selected card the background is lighter */
+[data-theme="dark"] .mini-hash-tag {
+  color: var(--accent-hover);
 }
 
 /* Export wide menu & quick export grid */
@@ -3444,6 +3512,8 @@ body.is-resizing-col .split-pane {
   background: transparent;
   color: var(--text-secondary);
   font-size: 11.5px;
+  min-width: 24px;
+  height: 24px;
   padding: 2px 6px;
   cursor: pointer;
 }
@@ -3907,6 +3977,11 @@ body.is-resizing-col .split-pane {
 }
 
 .tpl-card-title {
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  cursor: pointer;
   font-size: 13.5px;
   font-weight: 700;
   color: var(--text-primary);
@@ -4596,7 +4671,7 @@ select:focus-visible,
 }
 
 .note-style-card:hover,
-.note-style-card:focus-visible {
+.note-style-card:focus-within {
   border-color: var(--accent);
   background: var(--bg-surface);
   transform: translateY(-1px);
@@ -4621,7 +4696,7 @@ select:focus-visible,
 
 .nsc-icon-plain {
   background: rgba(16, 185, 129, 0.14);
-  color: #059669;
+  color: #047857;
 }
 
 [data-theme="dark"] .nsc-icon-plain {
@@ -4685,6 +4760,12 @@ select:focus-visible,
 }
 
 .nsc-cta {
+  align-self: flex-start;
+  min-height: 24px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
   font-size: 12px;
   font-weight: 600;
   color: var(--accent);
@@ -4725,7 +4806,7 @@ select:focus-visible,
   padding: 1px 5px;
   border-radius: 4px;
   background: rgba(16, 185, 129, 0.13);
-  color: #059669;
+  color: #065f46;
   border: 1px solid rgba(16, 185, 129, 0.25);
 }
 
@@ -4776,7 +4857,7 @@ select:focus-visible,
 
 .find-opt-btn.active {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .find-count.find-error {
@@ -4825,7 +4906,7 @@ select:focus-visible,
   gap: 5px;
   font-size: 11.5px;
   font-weight: 700;
-  color: #059669;
+  color: #047857;
   background: rgba(16, 185, 129, 0.12);
   padding: 3px 8px;
   border-radius: 999px;
@@ -4978,7 +5059,7 @@ select:focus-visible,
 .plain-backdrop .hljs-built_in { color: #7c3aed; font-weight: 600; }
 .plain-backdrop .hljs-string,
 .plain-backdrop .hljs-attr,
-.plain-backdrop .hljs-template-tag { color: #059669; }
+.plain-backdrop .hljs-template-tag { color: #047857; }
 .plain-backdrop .hljs-number,
 .plain-backdrop .hljs-literal,
 .plain-backdrop .hljs-variable { color: #c2410c; }
@@ -5069,6 +5150,19 @@ select:focus-visible,
   padding-bottom: 7px;
 }
 
+.note-tab-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 .note-tab-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5093,8 +5187,8 @@ select:focus-visible,
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 5px;
   display: inline-flex;
   align-items: center;
@@ -5130,7 +5224,7 @@ select:focus-visible,
   padding: 0 3px;
   border-radius: 999px;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 9px;
   font-weight: 700;
   display: inline-flex;
@@ -5450,7 +5544,7 @@ select:focus-visible,
 
 .minerva-callout[data-callout="tip"] {
   border-color: rgba(5, 150, 105, 0.25);
-  border-left-color: #059669;
+  border-left-color: #047857;
   background: rgba(5, 150, 105, 0.07);
 }
 
@@ -5754,7 +5848,7 @@ select:focus-visible,
 }
 
 .checklist-pill.is-complete {
-  color: #059669;
+  color: #047857;
   font-weight: 600;
 }
 
@@ -5821,7 +5915,7 @@ select:focus-visible,
   font-weight: 700;
 }
 
-.vh-stat-add { color: #059669; }
+.vh-stat-add { color: #047857; }
 .vh-stat-del { color: #dc2626; }
 
 .vh-diff-title-row {
@@ -5928,7 +6022,12 @@ select:focus-visible,
   color: var(--text-muted);
 }
 
+.gs-list {
+  display: contents;
+}
+
 .gs-hit-item {
+  color: var(--text-secondary);
   width: 100%;
   border: 1px solid transparent;
   background: transparent;

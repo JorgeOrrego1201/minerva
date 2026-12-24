@@ -3,6 +3,7 @@ import type { Note, NoteSnapshot } from "../types";
 import { escapeHtml, formatHumanDateTimeEs, formatRelativeDateEs } from "../utils/date";
 import { confirmDialog, showStatusToast } from "../utils/dialogs";
 import { icons } from "../utils/icons";
+import { closeModal, createModal, openModal } from "../utils/modal";
 import { sanitizeNoteHtml } from "./textOperations";
 
 interface DiffToken {
@@ -95,8 +96,11 @@ export async function openVersionHistoryModal(
   let selectedId: string | null = snapshots[0]?.id ?? null;
   let viewMode: "preview" | "diff" = "preview";
 
-  const overlay = document.createElement("div");
-  overlay.className = "modal-overlay";
+  const overlay = createModal();
+  // Redrawn on its own: notices are placed next to it, inside the dialog
+  const content = document.createElement("div");
+  content.className = "modal-content";
+  overlay.appendChild(content);
 
   const reasonLabel = (r: string) => {
     switch (r) {
@@ -146,8 +150,8 @@ export async function openVersionHistoryModal(
     const selected = snapshots.find((s) => s.id === selectedId) ?? snapshots[0] ?? null;
     if (selected) selectedId = selected.id;
 
-    overlay.innerHTML = `
-      <div class="modal-card modal-card-lg" role="dialog" aria-modal="true">
+    content.innerHTML = `
+      <div class="modal-card modal-card-lg">
         <div class="modal-header">
           <div class="modal-title-inline">
             ${icons.history(16)}
@@ -155,7 +159,7 @@ export async function openVersionHistoryModal(
           </div>
           <div class="modal-header-actions">
             <button type="button" class="btn btn-sm btn-ghost" id="vh-save-now">+ Guardar instantánea ahora</button>
-            <button type="button" class="icon-btn-xs" data-vh-close title="Cerrar">${icons.close(15)}</button>
+            <button type="button" class="icon-btn-xs" data-vh-close title="Cerrar" aria-label="Cerrar">${icons.close(15)}</button>
           </div>
         </div>
         <div class="vh-body">
@@ -275,20 +279,12 @@ export async function openVersionHistoryModal(
     });
   };
 
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") close();
-  };
 
   const close = () => {
-    document.removeEventListener("keydown", onKey);
-    overlay.remove();
+    closeModal(overlay);
   };
 
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
 
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(overlay);
   render();
+  openModal(overlay, { onDismiss: close, focus: ".vh-item, #vh-save-now" });
 }

@@ -59,6 +59,7 @@ export const CodeBlockWithLanguage = CodeBlockLowlight.extend({
       const select = document.createElement("select");
       select.className = "code-lang-select";
       select.title = "Lenguaje de resaltado de sintaxis";
+      select.ariaLabel = select.title;
       select.innerHTML = CODE_LANGUAGES.map(
         (l) => `<option value="${l.value}">${l.label}</option>`
       ).join("");
