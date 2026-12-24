@@ -7,6 +7,7 @@ pub struct Folder {
     pub name: String,
     pub color: String,
     pub sort_order: i64,
+    pub parent_id: Option<String>,
     pub created_at: String,
 }
 
@@ -19,6 +20,10 @@ pub struct Note {
     pub content_html: String,
     pub content_plain: String,
     pub is_pinned: bool,
+    pub editor_mode: String,
+    pub plain_language: String,
+    pub is_locked: bool,
+    pub is_encrypted: bool,
     pub deleted_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -31,6 +36,10 @@ pub struct CreateNoteInput {
     pub title: Option<String>,
     pub content_html: Option<String>,
     pub content_plain: Option<String>,
+    #[serde(default)]
+    pub editor_mode: Option<String>,
+    #[serde(default)]
+    pub plain_language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +51,12 @@ pub struct UpdateNoteInput {
     pub content_html: String,
     pub content_plain: String,
     pub is_pinned: bool,
+    #[serde(default)]
+    pub editor_mode: Option<String>,
+    #[serde(default)]
+    pub plain_language: Option<String>,
+    #[serde(default)]
+    pub is_locked: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +129,10 @@ fn default_width_mode() -> String {
     "standard".to_string()
 }
 
+fn default_new_note_mode() -> String {
+    "ask".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -128,6 +147,8 @@ pub struct AppSettings {
     pub editor_zoom: u32,
     #[serde(default = "default_width_mode")]
     pub editor_width_mode: String,
+    #[serde(default = "default_new_note_mode")]
+    pub default_new_note_mode: String,
 }
 
 impl Default for AppSettings {
@@ -140,6 +161,7 @@ impl Default for AppSettings {
             spellcheck_enabled: true,
             editor_zoom: 100,
             editor_width_mode: "standard".to_string(),
+            default_new_note_mode: "ask".to_string(),
         }
     }
 }
@@ -225,4 +247,72 @@ pub struct BackupSnapshot {
     pub notes: Vec<Note>,
     pub events: Vec<ReminderEvent>,
     pub settings: AppSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteComment {
+    pub id: String,
+    pub note_id: String,
+    pub anchor_id: String,
+    pub quote: String,
+    pub body: String,
+    pub resolved: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCommentInput {
+    pub note_id: String,
+    pub anchor_id: String,
+    pub quote: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSearchHit {
+    pub note_id: String,
+    pub title: String,
+    pub folder_id: Option<String>,
+    pub editor_mode: String,
+    pub plain_language: String,
+    pub snippet: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentInfo {
+    pub hash_sha256: String,
+    pub mime_type: String,
+    pub original_name: String,
+    pub size_bytes: u64,
+    pub asset_url: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecryptedNoteContent {
+    pub html: String,
+    pub plain: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEncryptedNoteInput {
+    pub id: String,
+    pub password: String,
+    pub folder_id: Option<String>,
+    pub title: String,
+    pub content_html: String,
+    pub content_plain: String,
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub editor_mode: Option<String>,
+    #[serde(default)]
+    pub plain_language: Option<String>,
 }

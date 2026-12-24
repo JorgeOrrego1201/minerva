@@ -57,6 +57,8 @@ pub struct ListItem {
 pub struct TableCellData {
     pub is_header: bool,
     pub blocks: Vec<Block>,
+    pub background: Option<String>,
+    pub colspan: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -74,11 +76,20 @@ pub enum Block {
     OrderedList(Vec<ListItem>),
     TaskList(Vec<ListItem>),
     Blockquote(Vec<Block>),
+    Callout {
+        variant: String,
+        blocks: Vec<Block>,
+    },
+    Toggle {
+        summary: String,
+        blocks: Vec<Block>,
+    },
     CodeBlock {
         language: Option<String>,
         code: String,
     },
     HorizontalRule,
+    PageBreak,
     Table {
         rows: Vec<Vec<TableCellData>>,
     },
@@ -241,6 +252,36 @@ fn parse_pm_block(node: &Value) -> Vec<Block> {
                 .unwrap_or_default();
             vec![Block::Blockquote(blocks)]
         }
+        "callout" => {
+            let variant = node
+                .get("attrs")
+                .and_then(|a| a.get("variant"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("info")
+                .to_string();
+            let blocks = node
+                .get("content")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().flat_map(parse_pm_block).collect())
+                .unwrap_or_default();
+            vec![Block::Callout { variant, blocks }]
+        }
+        "toggleBlock" => {
+            let summary = node
+                .get("attrs")
+                .and_then(|a| a.get("summary"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Sección desplegable")
+                .to_string();
+            let blocks = node
+                .get("content")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().flat_map(parse_pm_block).collect())
+                .unwrap_or_default();
+            vec![Block::Toggle { summary, blocks }]
+        }
+        "pageBreak" => vec![Block::PageBreak],
+        "tocBlock" => vec![],
         "codeBlock" => {
             let language = node
                 .get("attrs")
@@ -268,12 +309,28 @@ fn parse_pm_block(node: &Value) -> Vec<Block> {
                         for c in cell_nodes {
                             let is_header =
                                 c.get("type").and_then(|v| v.as_str()) == Some("tableHeader");
+                            let attrs = c.get("attrs");
+                            let background = attrs
+                                .and_then(|a| a.get("backgroundColor"))
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string);
+                            let colspan = attrs
+                                .and_then(|a| a.get("colspan"))
+                                .and_then(parse_u32_attr)
+                                .unwrap_or(1)
+                                .max(1);
                             let blocks = c
                                 .get("content")
                                 .and_then(|v| v.as_array())
                                 .map(|arr| arr.iter().flat_map(parse_pm_block).collect())
                                 .unwrap_or_default();
-                            cells.push(TableCellData { is_header, blocks });
+                            cells.push(TableCellData {
+                                is_header,
+                                blocks,
+                                background,
+                                colspan,
+                            });
                         }
                     }
                     if !cells.is_empty() {
@@ -708,8 +765,43 @@ fn parse_html_blocks(
                         out.push(Block::Paragraph { inlines, style });
                     }
                     "hr" => {
+                        let is_page_break = attrs.get("data-type").map(String::as_str) == Some("page-break");
                         *idx += 1;
-                        out.push(Block::HorizontalRule);
+                        if is_page_break {
+                            out.push(Block::PageBreak);
+                        } else {
+                            out.push(Block::HorizontalRule);
+                        }
+                    }
+                    "aside" if attrs.get("data-callout").is_some() => {
+                        let variant = attrs
+                            .get("data-callout")
+                            .cloned()
+                            .unwrap_or_else(|| "info".to_string());
+                        *idx += 1;
+                        let mut inner = Vec::new();
+                        if !*self_closing {
+                            parse_html_blocks(tokens, idx, Some("aside"), &mut inner);
+                        }
+                        out.push(Block::Callout {
+                            variant,
+                            blocks: inner,
+                        });
+                    }
+                    "details" => {
+                        let summary = attrs
+                            .get("data-summary")
+                            .cloned()
+                            .unwrap_or_else(|| "Sección desplegable".to_string());
+                        *idx += 1;
+                        let mut inner = Vec::new();
+                        if !*self_closing {
+                            parse_html_blocks(tokens, idx, Some("details"), &mut inner);
+                        }
+                        out.push(Block::Toggle {
+                            summary,
+                            blocks: inner,
+                        });
                     }
                     "img" => {
                         let src = attrs.get("src").cloned().unwrap_or_default();
@@ -862,10 +954,19 @@ fn parse_html_blocks(
                                                     }
                                                     HtmlToken::Start {
                                                         tag: c_tag,
+                                                        attrs: c_attrs,
                                                         self_closing: c_sc,
-                                                        ..
                                                     } if c_tag == "th" || c_tag == "td" => {
                                                         let is_header = c_tag == "th";
+                                                        let background = c_attrs
+                                                            .get("data-bg")
+                                                            .filter(|s| !s.trim().is_empty())
+                                                            .cloned();
+                                                        let colspan = c_attrs
+                                                            .get("colspan")
+                                                            .and_then(|s| s.parse::<u32>().ok())
+                                                            .unwrap_or(1)
+                                                            .max(1);
                                                         let end_c = c_tag.clone();
                                                         *idx += 1;
                                                         let mut c_blocks = Vec::new();
@@ -880,6 +981,8 @@ fn parse_html_blocks(
                                                         cells.push(TableCellData {
                                                             is_header,
                                                             blocks: c_blocks,
+                                                            background,
+                                                            colspan,
                                                         });
                                                     }
                                                     _ => {
@@ -1130,6 +1233,26 @@ fn render_txt_blocks(blocks: &[Block], indent: usize, out: &mut String) {
                 out.push_str(&pad);
                 out.push_str("────────────────────────────────────────\n\n");
             }
+            Block::PageBreak => {
+                out.push_str(&pad);
+                out.push_str("================ SALTO DE PÁGINA ================\n\n");
+            }
+            Block::Callout { variant, blocks } => {
+                let label = match variant.as_str() {
+                    "warning" => "ADVERTENCIA",
+                    "tip" => "CONSEJO",
+                    "important" => "IMPORTANTE",
+                    _ => "NOTA",
+                };
+                out.push_str(&format!("{pad}[{label}]\n"));
+                render_txt_blocks(blocks, indent + 1, out);
+                out.push('\n');
+            }
+            Block::Toggle { summary, blocks } => {
+                out.push_str(&format!("{pad}▸ {summary}\n"));
+                render_txt_blocks(blocks, indent + 1, out);
+                out.push('\n');
+            }
             Block::Table { rows } => {
                 if !rows.is_empty() {
                     let grid: Vec<Vec<String>> = rows
@@ -1358,6 +1481,33 @@ fn render_md_blocks(blocks: &[Block], indent: usize, out: &mut String) {
                 out.push_str(&pad);
                 out.push_str("---\n\n");
             }
+            Block::PageBreak => {
+                out.push_str(&pad);
+                out.push_str("\n---\n\n");
+            }
+            Block::Callout { variant, blocks } => {
+                let label = match variant.as_str() {
+                    "warning" => "WARNING",
+                    "tip" => "TIP",
+                    "important" => "IMPORTANT",
+                    _ => "NOTE",
+                };
+                let mut tmp = String::new();
+                render_md_blocks(blocks, 0, &mut tmp);
+                out.push_str(&format!("{pad}> [!{label}]\n"));
+                for line in tmp.trim_end().lines() {
+                    out.push_str(&format!("{pad}> {line}\n"));
+                }
+                out.push('\n');
+            }
+            Block::Toggle { summary, blocks } => {
+                let mut tmp = String::new();
+                render_md_blocks(blocks, 0, &mut tmp);
+                out.push_str(&format!(
+                    "{pad}<details>\n{pad}<summary>{summary}</summary>\n\n{}\n{pad}</details>\n\n",
+                    tmp.trim_end()
+                ));
+            }
             Block::Table { rows } => {
                 if !rows.is_empty() {
                     let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
@@ -1531,9 +1681,18 @@ pub fn render_html_standalone(title: &str, body_html: &str) -> String {
   figure.minerva-figure[data-align="center"] img {{ margin-left: auto; margin-right: auto; }}
   figure.minerva-figure[data-align="right"] img {{ margin-left: auto; }}
   figure.minerva-figure figcaption {{ font-size: 12.5px; color: #64748b; margin-top: 6px; text-align: center; }}
+  aside.minerva-callout {{ border-left: 4px solid #2563eb; background: #eff6ff; padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 12px 0; }}
+  aside.minerva-callout[data-callout="tip"] {{ border-left-color: #059669; background: #ecfdf5; }}
+  aside.minerva-callout[data-callout="warning"] {{ border-left-color: #d97706; background: #fffbeb; }}
+  aside.minerva-callout[data-callout="important"] {{ border-left-color: #dc2626; background: #fef2f2; }}
+  hr[data-type="page-break"] {{ border: none; border-top: 1px dashed #94a3b8; margin: 20px 0; page-break-before: always; break-before: page; }}
+  details.minerva-toggle {{ border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; margin: 10px 0; background: #f8fafc; }}
+  details.minerva-toggle > summary {{ font-weight: 600; cursor: pointer; }}
+  .minerva-smart-chip {{ display: inline-flex; align-items: center; gap: 4px; background: #eff6ff; color: #1d4ed8; padding: 1px 7px; border-radius: 999px; font-size: 0.9em; font-weight: 600; }}
   @media print {{
     body {{ margin: 0; padding: 0; max-width: none; }}
     pre {{ white-space: pre-wrap; word-break: break-word; }}
+    hr[data-type="page-break"] {{ border: none; margin: 0; height: 0; }}
   }}
 </style>
 </head>
@@ -2050,6 +2209,34 @@ fn render_docx_blocks(
             Block::HorizontalRule => {
                 out.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"CBD5E1\"/></w:pBdr></w:pPr></w:p>");
             }
+            Block::PageBreak => {
+                out.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+            }
+            Block::Callout { variant, blocks } => {
+                let (border, fill, label) = match variant.as_str() {
+                    "tip" => ("059669", "ECFDF5", "Consejo"),
+                    "warning" => ("D97706", "FFFBEB", "Advertencia"),
+                    "important" => ("DC2626", "FEF2F2", "Importante"),
+                    _ => ("2563EB", "EFF6FF", "Información"),
+                };
+                out.push_str(&format!(
+                    "<w:tbl><w:tblPr><w:tblW w:w=\"9638\" w:type=\"dxa\"/><w:tblBorders>\
+                     <w:top w:val=\"none\"/><w:right w:val=\"none\"/><w:bottom w:val=\"none\"/>\
+                     <w:left w:val=\"single\" w:sz=\"18\" w:color=\"{border}\"/>\
+                     </w:tblBorders></w:tblPr><w:tr><w:tc><w:tcPr><w:tcW w:w=\"9638\" w:type=\"dxa\"/>\
+                     <w:shd w:val=\"clear\" w:fill=\"{fill}\"/></w:tcPr>\
+                     <w:p><w:r><w:rPr><w:b/><w:color w:val=\"{border}\"/></w:rPr><w:t>{label}</w:t></w:r></w:p>"
+                ));
+                render_docx_blocks(blocks, ctx, out, None, 0);
+                out.push_str("</w:tc></w:tr></w:tbl><w:p/>");
+            }
+            Block::Toggle { summary, blocks } => {
+                out.push_str(&format!(
+                    "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">▸ {}</w:t></w:r></w:p>",
+                    escape_xml(summary)
+                ));
+                render_docx_blocks(blocks, ctx, out, None, 0);
+            }
             Block::Table { rows } => {
                 if !rows.is_empty() {
                     out.push_str(
@@ -2064,15 +2251,28 @@ fn render_docx_blocks(
                     );
                     for row in rows {
                         out.push_str("<w:tr>");
-                        let col_w = (9638usize / row.len().max(1)).max(800);
+                        let total_span: u32 = row.iter().map(|c| c.colspan.max(1)).sum::<u32>().max(1);
                         for cell in row {
-                            let shd = if cell.is_header {
-                                "<w:shd w:val=\"clear\" w:fill=\"F1F5F9\"/>"
+                            let col_w = ((9638usize * (cell.colspan.max(1) as usize)) / (total_span as usize)).max(800);
+                            let grid_span = if cell.colspan > 1 {
+                                format!("<w:gridSpan w:val=\"{}\"/>", cell.colspan)
                             } else {
-                                ""
+                                String::new()
+                            };
+                            let shd = if let Some(bg) = cell.background.as_deref() {
+                                let hex = bg.trim_start_matches('#').to_ascii_uppercase();
+                                if hex.len() == 6 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                                    format!("<w:shd w:val=\"clear\" w:fill=\"{hex}\"/>")
+                                } else {
+                                    String::new()
+                                }
+                            } else if cell.is_header {
+                                "<w:shd w:val=\"clear\" w:fill=\"F1F5F9\"/>".to_string()
+                            } else {
+                                String::new()
                             };
                             out.push_str(&format!(
-                                "<w:tc><w:tcPr><w:tcW w:w=\"{col_w}\" w:type=\"dxa\"/>{shd}</w:tcPr>"
+                                "<w:tc><w:tcPr><w:tcW w:w=\"{col_w}\" w:type=\"dxa\"/>{grid_span}{shd}</w:tcPr>"
                             ));
                             if cell.blocks.is_empty() {
                                 out.push_str("<w:p/>");
@@ -2505,6 +2705,29 @@ fn render_odt_blocks(blocks: &[Block], ctx: &mut OdtCtx, out: &mut String) {
             }
             Block::HorizontalRule => {
                 out.push_str("<text:p text:style-name=\"HR\"/>");
+            }
+            Block::PageBreak => {
+                out.push_str("<text:p text:style-name=\"HR\"/>");
+            }
+            Block::Callout { variant, blocks } => {
+                let label = match variant.as_str() {
+                    "tip" => "Consejo",
+                    "warning" => "Advertencia",
+                    "important" => "Importante",
+                    _ => "Información",
+                };
+                out.push_str(&format!(
+                    "<text:p text:style-name=\"Quote\">[{}]</text:p>",
+                    escape_xml(label)
+                ));
+                render_odt_blocks(blocks, ctx, out);
+            }
+            Block::Toggle { summary, blocks } => {
+                out.push_str(&format!(
+                    "<text:p text:style-name=\"Heading_20_3\">▸ {}</text:p>",
+                    escape_xml(summary)
+                ));
+                render_odt_blocks(blocks, ctx, out);
             }
             Block::Table { rows } => {
                 if !rows.is_empty() {

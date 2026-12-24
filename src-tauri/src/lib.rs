@@ -1,4 +1,5 @@
 mod commands;
+mod crypto;
 mod db;
 mod export;
 mod import_doc;
@@ -67,6 +68,26 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol("minerva-asset", |ctx, request| {
+            let path = request.uri().path().trim_start_matches('/');
+            let hash = path.split('/').next().unwrap_or("");
+            if let Some(state) = ctx.app_handle().try_state::<AppState>() {
+                if let Ok((bytes, mime, _)) = state.db.resolve_attachment_bytes(hash) {
+                    if let Ok(resp) = tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", mime)
+                        .header("Cache-Control", "public, max-age=31536000, immutable")
+                        .body(bytes)
+                    {
+                        return resp;
+                    }
+                }
+            }
+            tauri::http::Response::builder()
+                .status(404)
+                .body(Vec::new())
+                .unwrap()
+        })
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -164,10 +185,26 @@ pub fn run() {
             commands::create_note,
             commands::update_note,
             commands::toggle_pin_note,
+            commands::toggle_lock_note,
             commands::delete_note,
             commands::restore_note,
             commands::purge_note,
             commands::empty_trash,
+            commands::search_notes_global,
+            commands::list_note_comments,
+            commands::create_note_comment,
+            commands::set_comment_resolved,
+            commands::delete_note_comment,
+            commands::encrypt_note,
+            commands::decrypt_note_view,
+            commands::update_encrypted_note,
+            commands::remove_note_encryption,
+            commands::save_attachment_base64,
+            commands::attach_file_to_note,
+            commands::list_note_attachments,
+            commands::remove_note_attachment,
+            commands::open_attachment_in_os,
+            commands::create_full_backup_zip,
             commands::list_events,
             commands::create_event,
             commands::update_event,

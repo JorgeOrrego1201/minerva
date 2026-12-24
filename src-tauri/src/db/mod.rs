@@ -1,16 +1,24 @@
 pub mod models;
 
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use base64::Engine;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::crypto;
 
 use self::models::{
-    AppSettings, BackupSnapshot, CreateEventInput, CreateNoteInput, CreateTemplateInput, DataInfo,
-    Folder, Note, NoteSnapshot, NoteTemplate, ReminderEvent, UpdateEventInput, UpdateNoteInput,
-    WindowGeometry,
+    AppSettings, AttachmentInfo, BackupSnapshot, CreateCommentInput, CreateEventInput,
+    CreateNoteInput, CreateTemplateInput, DataInfo, DecryptedNoteContent, Folder, GlobalSearchHit,
+    Note, NoteComment, NoteSnapshot, NoteTemplate, ReminderEvent, UpdateEncryptedNoteInput,
+    UpdateEventInput, UpdateNoteInput, WindowGeometry,
 };
 
 pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
@@ -69,6 +77,7 @@ impl Database {
         };
         db.init_schema()?;
         db.seed_if_empty()?;
+        let _ = db.migrate_inline_base64_images();
         Ok(db)
     }
 
@@ -84,10 +93,26 @@ impl Database {
         Ok(db)
     }
 
+    #[cfg(test)]
+    pub fn open_in_temp_dir(path: &Path) -> Result<Self, String> {
+        let conn = Connection::open(path)
+            .map_err(|e| format!("Error abriendo SQLite temporal: {e}"))?;
+        let db = Self {
+            conn: Mutex::new(conn),
+            db_path: Some(path.to_path_buf()),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
     pub fn data_dir(&self) -> Option<PathBuf> {
         self.db_path
             .as_ref()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    }
+
+    pub fn attachments_dir(&self) -> Option<PathBuf> {
+        self.data_dir().map(|d| d.join("attachments"))
     }
 
     fn init_schema(&self) -> Result<(), String> {
@@ -102,7 +127,9 @@ impl Database {
                 name TEXT NOT NULL,
                 color TEXT NOT NULL DEFAULT '#2563EB',
                 sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
+                parent_id TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (parent_id) REFERENCES folders(id) ON DELETE SET NULL
             );
 
             CREATE TABLE IF NOT EXISTS notes (
@@ -112,6 +139,12 @@ impl Database {
                 content_html TEXT NOT NULL,
                 content_plain TEXT NOT NULL,
                 is_pinned INTEGER NOT NULL DEFAULT 0,
+                editor_mode TEXT NOT NULL DEFAULT 'rich',
+                plain_language TEXT NOT NULL DEFAULT 'plaintext',
+                is_locked INTEGER NOT NULL DEFAULT 0,
+                is_encrypted INTEGER NOT NULL DEFAULT 0,
+                crypto_salt TEXT,
+                crypto_nonce TEXT,
                 deleted_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -175,14 +208,45 @@ impl Database {
                 is_builtin INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS note_comments (
+                id TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL,
+                anchor_id TEXT NOT NULL DEFAULT '',
+                quote TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL,
+                resolved INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (note_id) REFERENCES notes(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_note_comments_note_id ON note_comments(note_id, created_at ASC);
+
+            CREATE TABLE IF NOT EXISTS attachments (
+                hash_sha256 TEXT PRIMARY KEY,
+                mime_type TEXT NOT NULL,
+                original_name TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS note_attachments (
+                note_id TEXT NOT NULL,
+                hash_sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (note_id, hash_sha256),
+                FOREIGN KEY (note_id) REFERENCES notes(id) ON DELETE CASCADE,
+                FOREIGN KEY (hash_sha256) REFERENCES attachments(hash_sha256) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_note_attachments_note ON note_attachments(note_id);
             ",
         )
         .map_err(|e| format!("Error inicializando esquema SQLite: {e}"))?;
 
         self.seed_builtin_templates_locked(&conn)?;
 
-        // Idempotent migration for v1.0 databases missing `notes.deleted_at`
-        let has_deleted_at: bool = {
+        // Idempotent migrations for existing databases missing newer columns on `notes`
+        let note_cols: Vec<String> = {
             let mut stmt = conn
                 .prepare("PRAGMA table_info(notes)")
                 .map_err(|e| e.to_string())?;
@@ -191,12 +255,68 @@ impl Database {
                 .map_err(|e| e.to_string())?
                 .flatten()
                 .collect();
-            cols.iter().any(|c| c == "deleted_at")
+            cols
         };
 
-        if !has_deleted_at {
+        if !note_cols.iter().any(|c| c == "deleted_at") {
             conn.execute("ALTER TABLE notes ADD COLUMN deleted_at TEXT", [])
                 .map_err(|e| format!("Error migrando columna notes.deleted_at: {e}"))?;
+        }
+        if !note_cols.iter().any(|c| c == "editor_mode") {
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN editor_mode TEXT NOT NULL DEFAULT 'rich'",
+                [],
+            )
+            .map_err(|e| format!("Error migrando columna notes.editor_mode: {e}"))?;
+        }
+        if !note_cols.iter().any(|c| c == "plain_language") {
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN plain_language TEXT NOT NULL DEFAULT 'plaintext'",
+                [],
+            )
+            .map_err(|e| format!("Error migrando columna notes.plain_language: {e}"))?;
+        }
+        if !note_cols.iter().any(|c| c == "is_locked") {
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("Error migrando columna notes.is_locked: {e}"))?;
+        }
+        if !note_cols.iter().any(|c| c == "is_encrypted") {
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN is_encrypted INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("Error migrando columna notes.is_encrypted: {e}"))?;
+        }
+        if !note_cols.iter().any(|c| c == "crypto_salt") {
+            conn.execute("ALTER TABLE notes ADD COLUMN crypto_salt TEXT", [])
+                .map_err(|e| format!("Error migrando columna notes.crypto_salt: {e}"))?;
+        }
+        if !note_cols.iter().any(|c| c == "crypto_nonce") {
+            conn.execute("ALTER TABLE notes ADD COLUMN crypto_nonce TEXT", [])
+                .map_err(|e| format!("Error migrando columna notes.crypto_nonce: {e}"))?;
+        }
+
+        // Idempotent migration for `folders.parent_id`
+        let folder_cols: Vec<String> = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(folders)")
+                .map_err(|e| e.to_string())?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            cols
+        };
+        if !folder_cols.iter().any(|c| c == "parent_id") {
+            conn.execute(
+                "ALTER TABLE folders ADD COLUMN parent_id TEXT REFERENCES folders(id) ON DELETE SET NULL",
+                [],
+            )
+            .map_err(|e| format!("Error migrando columna folders.parent_id: {e}"))?;
         }
 
         conn.execute(
@@ -278,9 +398,9 @@ impl Database {
         };
 
         if folder_count == 0 {
-            let personal = self.create_folder("Personal".into(), "#2563EB".into())?;
-            let _trabajo = self.create_folder("Trabajo".into(), "#059669".into())?;
-            let _ideas = self.create_folder("Ideas".into(), "#D97706".into())?;
+            let personal = self.create_folder("Personal".into(), "#2563EB".into(), None)?;
+            let _trabajo = self.create_folder("Trabajo".into(), "#059669".into(), None)?;
+            let _ideas = self.create_folder("Ideas".into(), "#D97706".into(), None)?;
 
             let welcome_html = r#"<h1>Bienvenido a Minerva</h1><p>Tu espacio minimalista y ligero para <strong>escribir notas con formato profesional</strong> y <em>organizar recordatorios</em> con calendario y alertas nativas.</p><h2>Novedades que puedes probar ahora</h2><ul><li><p>Escribe <code>/</code> en una línea vacía para insertar encabezados, listas, tablas, citas o bloques de código con resaltado.</p></li><li><p>Organiza con carpetas, usa <code>#etiquetas</code> (como #guia) y conecta ideas con enlaces internos <code>[[Nota]]</code>.</p></li><li><p>Exporta tus notas a <strong>Word (.docx)</strong>, <strong>LibreOffice (.odt)</strong>, <strong>PDF</strong>, <strong>Markdown</strong>, <strong>HTML</strong> o <strong>TXT</strong> directamente a <code>Documentos\Minerva</code>, o importa documentos existentes.</p></li><li><p>Crea notas desde <strong>Plantillas</strong>, consulta el <strong>Esquema</strong> o recupera cambios anteriores en el <strong>Historial de versiones</strong>.</p></li></ul><ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Instalar Minerva con motor nativo Rust</p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Haz clic en el icono de calendario a la derecha para agendar esta tarea</p></div></li></ul><p>Pulsa <code>F1</code> en cualquier momento para ver todos los atajos de teclado.</p>"#.to_string();
             let welcome_plain = "Bienvenido a Minerva. Tu espacio minimalista y ligero para escribir notas con formato profesional y organizar recordatorios con calendario y alertas nativas. #guia".to_string();
@@ -290,6 +410,8 @@ impl Database {
                 title: Some("Guía rápida de Minerva".into()),
                 content_html: Some(welcome_html),
                 content_plain: Some(welcome_plain),
+                editor_mode: Some("rich".into()),
+                plain_language: None,
             })?;
 
             let now = Local::now().naive_local();
@@ -313,13 +435,13 @@ impl Database {
         Ok(())
     }
 
-    // ==================== FOLDERS ====================
+    // ==================== FOLDERS (WITH NESTING UP TO 3 LEVELS) ====================
 
     pub fn list_folders(&self) -> Result<Vec<Folder>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, color, sort_order, created_at FROM folders ORDER BY sort_order ASC, name ASC",
+                "SELECT id, name, color, sort_order, parent_id, created_at FROM folders ORDER BY sort_order ASC, name ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -329,7 +451,8 @@ impl Database {
                     name: row.get(1)?,
                     color: row.get(2)?,
                     sort_order: row.get(3)?,
-                    created_at: row.get(4)?,
+                    parent_id: row.get(4)?,
+                    created_at: row.get(5)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -337,12 +460,101 @@ impl Database {
             .map_err(|e| e.to_string())
     }
 
-    pub fn create_folder(&self, name: String, color: String) -> Result<Folder, String> {
+    fn validate_folder_parent_locked(
+        conn: &Connection,
+        folder_id: Option<&str>,
+        parent_id: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(mut cursor) = parent_id.filter(|s| !s.is_empty()).map(str::to_string) else {
+            return Ok(());
+        };
+        if let Some(self_id) = folder_id {
+            if cursor == self_id {
+                return Err("Una carpeta no puede ser subcarpeta de sí misma".into());
+            }
+        }
+        let mut depth = 1usize;
+        let mut visited = HashSet::new();
+        loop {
+            if !visited.insert(cursor.clone()) {
+                return Err("Se detectó un ciclo en la jerarquía de carpetas".into());
+            }
+            let next_parent: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT parent_id FROM folders WHERE id = ?1",
+                    params![cursor],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some(maybe_parent) = next_parent else {
+                return Err("La carpeta padre seleccionada no existe".into());
+            };
+            if let Some(self_id) = folder_id {
+                if maybe_parent.as_deref() == Some(self_id) {
+                    return Err("No puedes mover una carpeta dentro de una de sus subcarpetas".into());
+                }
+            }
+            match maybe_parent {
+                Some(p) if !p.is_empty() => {
+                    depth += 1;
+                    if depth >= 3 {
+                        return Err("La profundidad máxima permitida es de 3 niveles de carpetas".into());
+                    }
+                    cursor = p;
+                }
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_folder_subtree_ids_locked(conn: &Connection, root_id: &str) -> Result<Vec<String>, String> {
+        let mut stmt = conn
+            .prepare("SELECT id, parent_id FROM folders")
+            .map_err(|e| e.to_string())?;
+        let pairs: Vec<(String, Option<String>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+
+        let mut children_map: HashMap<String, Vec<String>> = HashMap::new();
+        for (id, pid) in pairs {
+            if let Some(p) = pid {
+                children_map.entry(p).or_default().push(id);
+            }
+        }
+
+        let mut result = vec![root_id.to_string()];
+        let mut queue = vec![root_id.to_string()];
+        let mut seen: HashSet<String> = HashSet::from([root_id.to_string()]);
+        while let Some(cur) = queue.pop() {
+            if let Some(kids) = children_map.get(&cur) {
+                for k in kids {
+                    if seen.insert(k.clone()) {
+                        result.push(k.clone());
+                        queue.push(k.clone());
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn create_folder(
+        &self,
+        name: String,
+        color: String,
+        parent_id: Option<String>,
+    ) -> Result<Folder, String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err("El nombre de la carpeta no puede estar vacío".into());
         }
+        let clean_parent = parent_id.filter(|s| !s.trim().is_empty());
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::validate_folder_parent_locked(&conn, None, clean_parent.as_deref())?;
         let max_order: i64 = conn
             .query_row(
                 "SELECT COALESCE(MAX(sort_order), -1) FROM folders",
@@ -355,15 +567,17 @@ impl Database {
             name: trimmed.to_string(),
             color,
             sort_order: max_order + 1,
+            parent_id: clean_parent,
             created_at: now_local_str(),
         };
         conn.execute(
-            "INSERT INTO folders (id, name, color, sort_order, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO folders (id, name, color, sort_order, parent_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 folder.id,
                 folder.name,
                 folder.color,
                 folder.sort_order,
+                folder.parent_id,
                 folder.created_at
             ],
         )
@@ -371,23 +585,31 @@ impl Database {
         Ok(folder)
     }
 
-    pub fn update_folder(&self, id: &str, name: String, color: String) -> Result<Folder, String> {
+    pub fn update_folder(
+        &self,
+        id: &str,
+        name: String,
+        color: String,
+        parent_id: Option<String>,
+    ) -> Result<Folder, String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err("El nombre de la carpeta no puede estar vacío".into());
         }
+        let clean_parent = parent_id.filter(|s| !s.trim().is_empty());
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::validate_folder_parent_locked(&conn, Some(id), clean_parent.as_deref())?;
         let affected = conn
             .execute(
-                "UPDATE folders SET name = ?1, color = ?2 WHERE id = ?3",
-                params![trimmed, color, id],
+                "UPDATE folders SET name = ?1, color = ?2, parent_id = ?3 WHERE id = ?4",
+                params![trimmed, color, clean_parent, id],
             )
             .map_err(|e| e.to_string())?;
         if affected == 0 {
             return Err("La carpeta no existe".into());
         }
         conn.query_row(
-            "SELECT id, name, color, sort_order, created_at FROM folders WHERE id = ?1",
+            "SELECT id, name, color, sort_order, parent_id, created_at FROM folders WHERE id = ?1",
             params![id],
             |row| {
                 Ok(Folder {
@@ -395,7 +617,8 @@ impl Database {
                     name: row.get(1)?,
                     color: row.get(2)?,
                     sort_order: row.get(3)?,
-                    created_at: row.get(4)?,
+                    parent_id: row.get(4)?,
+                    created_at: row.get(5)?,
                 })
             },
         )
@@ -419,57 +642,55 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let query_trimmed = search_query.map(str::trim).filter(|s| !s.is_empty());
 
-        if let Some(q) = query_trimmed {
-            let fts_query = build_fts_query(q);
-            let sql = if folder_id.is_some() {
-                "SELECT n.id, n.folder_id, n.title, n.content_html, n.content_plain, n.is_pinned, n.deleted_at, n.created_at, n.updated_at
-                 FROM notes n
-                 INNER JOIN notes_fts f ON f.note_id = n.id
-                 WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL AND n.folder_id = ?2
-                 ORDER BY n.is_pinned DESC, n.updated_at DESC"
-            } else {
-                "SELECT n.id, n.folder_id, n.title, n.content_html, n.content_plain, n.is_pinned, n.deleted_at, n.created_at, n.updated_at
-                 FROM notes n
-                 INNER JOIN notes_fts f ON f.note_id = n.id
-                 WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL
-                 ORDER BY n.is_pinned DESC, n.updated_at DESC"
-            };
-            let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-            let rows = if let Some(fid) = folder_id {
-                stmt.query_map(params![fts_query, fid], map_note)
-                    .map_err(|e| e.to_string())?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| e.to_string())?
-            } else {
-                stmt.query_map(params![fts_query], map_note)
-                    .map_err(|e| e.to_string())?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| e.to_string())?
-            };
-            return Ok(rows);
-        }
+        let subtree_ids: Option<HashSet<String>> = match folder_id {
+            Some(fid) => {
+                let ids = Self::collect_folder_subtree_ids_locked(&conn, fid)?;
+                Some(ids.into_iter().collect())
+            }
+            None => None,
+        };
 
-        let sql = if folder_id.is_some() {
-            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
-             FROM notes WHERE deleted_at IS NULL AND folder_id = ?1
-             ORDER BY is_pinned DESC, updated_at DESC"
-        } else {
-            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
-             FROM notes WHERE deleted_at IS NULL
-             ORDER BY is_pinned DESC, updated_at DESC"
-        };
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-        let rows = if let Some(fid) = folder_id {
-            stmt.query_map(params![fid], map_note)
+        let mut rows = if let Some(q) = query_trimmed {
+            let fts_query = build_fts_query(q);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT n.id, n.folder_id, n.title, n.content_html, n.content_plain, n.is_pinned, n.editor_mode, n.plain_language, n.is_locked, n.is_encrypted, n.deleted_at, n.created_at, n.updated_at
+                     FROM notes n
+                     INNER JOIN notes_fts f ON f.note_id = n.id
+                     WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL AND n.is_encrypted = 0
+                     ORDER BY n.is_pinned DESC, n.updated_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let res = stmt
+                .query_map(params![fts_query], map_note)
                 .map_err(|e| e.to_string())?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            res
         } else {
-            stmt.query_map([], map_note)
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
+                     FROM notes WHERE deleted_at IS NULL
+                     ORDER BY is_pinned DESC, updated_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let res = stmt
+                .query_map([], map_note)
                 .map_err(|e| e.to_string())?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            res
         };
+
+        if let Some(allowed) = subtree_ids {
+            rows.retain(|n| {
+                n.folder_id
+                    .as_deref()
+                    .map(|fid| allowed.contains(fid))
+                    .unwrap_or(false)
+            });
+        }
         Ok(rows)
     }
 
@@ -477,7 +698,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
+                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
                  FROM notes WHERE deleted_at IS NOT NULL
                  ORDER BY deleted_at DESC",
             )
@@ -493,7 +714,7 @@ impl Database {
     pub fn get_note(&self, id: &str) -> Result<Option<Note>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
             params![id],
             map_note,
         )
@@ -503,6 +724,17 @@ impl Database {
 
     pub fn create_note(&self, input: CreateNoteInput) -> Result<Note, String> {
         let now = now_local_str();
+        let editor_mode = match input.editor_mode.as_deref() {
+            Some("plain") => "plain".to_string(),
+            _ => "rich".to_string(),
+        };
+        let plain_language = input
+            .plain_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("plaintext")
+            .to_string();
         let note = Note {
             id: Uuid::new_v4().to_string(),
             folder_id: input.folder_id,
@@ -510,20 +742,26 @@ impl Database {
             content_html: input.content_html.unwrap_or_else(|| "<p></p>".into()),
             content_plain: input.content_plain.unwrap_or_default(),
             is_pinned: false,
+            editor_mode,
+            plain_language,
+            is_locked: false,
+            is_encrypted: false,
             deleted_at: None,
             created_at: now.clone(),
             updated_at: now,
         };
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO notes (id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL, ?6, ?7)",
+            "INSERT INTO notes (id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, 0, 0, NULL, ?8, ?9)",
             params![
                 note.id,
                 note.folder_id,
                 note.title,
                 note.content_html,
                 note.content_plain,
+                note.editor_mode,
+                note.plain_language,
                 note.created_at,
                 note.updated_at
             ],
@@ -541,16 +779,54 @@ impl Database {
 
     pub fn update_note(&self, input: UpdateNoteInput) -> Result<Note, String> {
         let now = now_local_str();
+        let mode_opt = input.editor_mode.as_deref().map(|m| {
+            if m == "plain" {
+                "plain".to_string()
+            } else {
+                "rich".to_string()
+            }
+        });
+        let lang_opt = input
+            .plain_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let locked_opt = input.is_locked.map(|b| if b { 1i64 } else { 0i64 });
+
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let is_enc: i64 = conn
+            .query_row(
+                "SELECT is_encrypted FROM notes WHERE id = ?1",
+                params![input.id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if is_enc != 0 {
+            return Err("Esta nota está cifrada; usa el flujo de guardado cifrado".into());
+        }
+
         conn.execute(
-            "UPDATE notes SET folder_id = ?1, title = ?2, content_html = ?3, content_plain = ?4, is_pinned = ?5, updated_at = ?6
-             WHERE id = ?7",
+            "UPDATE notes SET
+                folder_id = ?1,
+                title = ?2,
+                content_html = ?3,
+                content_plain = ?4,
+                is_pinned = ?5,
+                editor_mode = COALESCE(?6, editor_mode),
+                plain_language = COALESCE(?7, plain_language),
+                is_locked = COALESCE(?8, is_locked),
+                updated_at = ?9
+             WHERE id = ?10",
             params![
                 input.folder_id,
                 input.title,
                 input.content_html,
                 input.content_plain,
                 if input.is_pinned { 1 } else { 0 },
+                mode_opt,
+                lang_opt,
+                locked_opt,
                 now,
                 input.id
             ],
@@ -566,7 +842,7 @@ impl Database {
         .map_err(|e| e.to_string())?;
 
         conn.query_row(
-            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
             params![input.id],
             map_note,
         )
@@ -581,11 +857,570 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
             params![id],
             map_note,
         )
         .map_err(|e| e.to_string())
+    }
+
+    pub fn toggle_lock_note(&self, id: &str) -> Result<Note, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE notes SET is_locked = CASE WHEN is_locked = 1 THEN 0 ELSE 1 END WHERE id = ?1",
+            params![id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+            params![id],
+            map_note,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    // ==================== NOTE ENCRYPTION (ARGON2ID + AES-256-GCM) ====================
+
+    pub fn encrypt_note(&self, id: &str, password: &str) -> Result<Note, String> {
+        if password.len() < 4 {
+            return Err("Usa una contraseña de al menos 4 caracteres".into());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let note = conn
+            .query_row(
+                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+                params![id],
+                map_note,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "La nota no existe".to_string())?;
+
+        if note.is_encrypted {
+            return Err("Esta nota ya está cifrada".into());
+        }
+
+        let payload = crypto::encrypt_note_content(password, &note.content_html, &note.content_plain)?;
+        let now = now_local_str();
+
+        conn.execute(
+            "UPDATE notes SET
+                content_html = ?1,
+                content_plain = '',
+                is_encrypted = 1,
+                crypto_salt = ?2,
+                crypto_nonce = ?3,
+                updated_at = ?4
+             WHERE id = ?5",
+            params![
+                payload.ciphertext_b64,
+                payload.salt_b64,
+                payload.nonce_b64,
+                now,
+                id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Remove encrypted note from FTS5 index & plaintext snapshots for privacy
+        conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM note_snapshots WHERE note_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+
+        conn.query_row(
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+            params![id],
+            map_note,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn decrypt_note_view(
+        &self,
+        id: &str,
+        password: &str,
+    ) -> Result<DecryptedNoteContent, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let row: Option<(String, i64, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT content_html, is_encrypted, crypto_salt, crypto_nonce FROM notes WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let Some((ciphertext, is_enc, salt_opt, nonce_opt)) = row else {
+            return Err("La nota no existe".into());
+        };
+        if is_enc == 0 {
+            return Err("Esta nota no está cifrada".into());
+        }
+        let salt = salt_opt.ok_or_else(|| "Falta salt de cifrado".to_string())?;
+        let nonce = nonce_opt.ok_or_else(|| "Falta nonce de cifrado".to_string())?;
+
+        let (html, plain) = crypto::decrypt_note_content(password, &salt, &nonce, &ciphertext)?;
+        Ok(DecryptedNoteContent { html, plain })
+    }
+
+    pub fn update_encrypted_note(&self, input: UpdateEncryptedNoteInput) -> Result<Note, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let row: Option<(String, i64, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT content_html, is_encrypted, crypto_salt, crypto_nonce FROM notes WHERE id = ?1",
+                params![input.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let Some((existing_ct, is_enc, existing_salt, existing_nonce)) = row else {
+            return Err("La nota no existe".into());
+        };
+        if is_enc == 0 {
+            return Err("La nota no está cifrada".into());
+        }
+        let _ = crypto::decrypt_note_content(
+            &input.password,
+            &existing_salt.unwrap_or_default(),
+            &existing_nonce.unwrap_or_default(),
+            &existing_ct,
+        )?;
+
+        let payload = crypto::encrypt_note_content(
+            &input.password,
+            &input.content_html,
+            &input.content_plain,
+        )?;
+        let now = now_local_str();
+        let mode_opt = input.editor_mode.as_deref().map(|m| {
+            if m == "plain" {
+                "plain".to_string()
+            } else {
+                "rich".to_string()
+            }
+        });
+        let lang_opt = input
+            .plain_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        conn.execute(
+            "UPDATE notes SET
+                folder_id = ?1,
+                title = ?2,
+                content_html = ?3,
+                content_plain = '',
+                is_pinned = ?4,
+                editor_mode = COALESCE(?5, editor_mode),
+                plain_language = COALESCE(?6, plain_language),
+                crypto_salt = ?7,
+                crypto_nonce = ?8,
+                updated_at = ?9
+             WHERE id = ?10",
+            params![
+                input.folder_id,
+                input.title,
+                payload.ciphertext_b64,
+                if input.is_pinned { 1 } else { 0 },
+                mode_opt,
+                lang_opt,
+                payload.salt_b64,
+                payload.nonce_b64,
+                now,
+                input.id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![input.id])
+            .map_err(|e| e.to_string())?;
+
+        conn.query_row(
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+            params![input.id],
+            map_note,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn remove_note_encryption(&self, id: &str, password: &str) -> Result<Note, String> {
+        let dec = self.decrypt_note_view(id, password)?;
+        let now = now_local_str();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "UPDATE notes SET
+                content_html = ?1,
+                content_plain = ?2,
+                is_encrypted = 0,
+                crypto_salt = NULL,
+                crypto_nonce = NULL,
+                updated_at = ?3
+             WHERE id = ?4",
+            params![dec.html, dec.plain, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let note = conn
+            .query_row(
+                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+                params![id],
+                map_note,
+            )
+            .map_err(|e| e.to_string())?;
+
+        if note.deleted_at.is_none() {
+            conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO notes_fts (note_id, title, content_plain) VALUES (?1, ?2, ?3)",
+                params![note.id, note.title, note.content_plain],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        Ok(note)
+    }
+
+    // ==================== DEDUPLICATED ATTACHMENTS (SHA-256) ====================
+
+    pub fn save_attachment_bytes(
+        &self,
+        note_id: &str,
+        original_name: &str,
+        mime_type: &str,
+        bytes: &[u8],
+    ) -> Result<AttachmentInfo, String> {
+        if bytes.is_empty() {
+            return Err("El archivo adjunto está vacío".into());
+        }
+        if bytes.len() > 25 * 1024 * 1024 {
+            return Err("El archivo supera el límite de 25 MB".into());
+        }
+        let hash = crypto::sha256_hex(bytes);
+        let clean_name = Path::new(original_name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("adjunto")
+            .trim()
+            .to_string();
+        let mime = if mime_type.trim().is_empty() {
+            guess_mime_from_filename(&clean_name).to_string()
+        } else {
+            mime_type.trim().to_string()
+        };
+
+        if let Some(dir) = self.attachments_dir() {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("No se pudo crear la carpeta attachments: {e}"))?;
+            let file_path = dir.join(&hash);
+            if !file_path.exists() {
+                std::fs::write(&file_path, bytes)
+                    .map_err(|e| format!("No se pudo guardar el archivo adjunto: {e}"))?;
+            }
+        }
+
+        let now = now_local_str();
+        let size_bytes = bytes.len() as u64;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO attachments (hash_sha256, mime_type, original_name, size_bytes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![hash, mime, clean_name, size_bytes as i64, now],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT OR IGNORE INTO note_attachments (note_id, hash_sha256, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![note_id, hash, now],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(AttachmentInfo {
+            asset_url: format!("http://minerva-asset.localhost/{hash}"),
+            hash_sha256: hash,
+            mime_type: mime,
+            original_name: clean_name,
+            size_bytes,
+            created_at: now,
+        })
+    }
+
+    pub fn attach_file_from_path(
+        &self,
+        note_id: &str,
+        file_path: &Path,
+    ) -> Result<AttachmentInfo, String> {
+        let bytes = std::fs::read(file_path)
+            .map_err(|e| format!("No se pudo leer el archivo seleccionado: {e}"))?;
+        let name = file_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("archivo");
+        let mime = guess_mime_from_filename(name);
+        self.save_attachment_bytes(note_id, name, mime, &bytes)
+    }
+
+    pub fn list_note_attachments(&self, note_id: &str) -> Result<Vec<AttachmentInfo>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.hash_sha256, a.mime_type, a.original_name, a.size_bytes, na.created_at
+                 FROM note_attachments na
+                 INNER JOIN attachments a ON a.hash_sha256 = na.hash_sha256
+                 WHERE na.note_id = ?1
+                 ORDER BY na.created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![note_id], |row| {
+                let hash: String = row.get(0)?;
+                Ok(AttachmentInfo {
+                    asset_url: format!("http://minerva-asset.localhost/{hash}"),
+                    hash_sha256: hash,
+                    mime_type: row.get(1)?,
+                    original_name: row.get(2)?,
+                    size_bytes: row.get::<_, i64>(3)?.max(0) as u64,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    pub fn remove_note_attachment(&self, note_id: &str, hash_sha256: &str) -> Result<(), String> {
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "DELETE FROM note_attachments WHERE note_id = ?1 AND hash_sha256 = ?2",
+                params![note_id, hash_sha256],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let _ = self.cleanup_orphan_attachments();
+        Ok(())
+    }
+
+    pub fn resolve_attachment_bytes(
+        &self,
+        hash_sha256: &str,
+    ) -> Result<(Vec<u8>, String, String), String> {
+        let clean = hash_sha256.trim();
+        if clean.len() != 64 || !clean.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Identificador de adjunto inválido".into());
+        }
+        let (mime, orig_name): (String, String) = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT mime_type, original_name FROM attachments WHERE hash_sha256 = ?1",
+                params![clean],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Adjunto no encontrado".to_string())?
+        };
+        let dir = self
+            .attachments_dir()
+            .ok_or_else(|| "Directorio de adjuntos no disponible".to_string())?;
+        let path = dir.join(clean);
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("No se pudo leer el archivo adjunto en disco: {e}"))?;
+        Ok((bytes, mime, orig_name))
+    }
+
+    pub fn resolve_asset_urls_to_data_uris(&self, html: &str) -> String {
+        const PREFIX: &str = "http://minerva-asset.localhost/";
+        if !html.contains(PREFIX) {
+            return html.to_string();
+        }
+        let mut out = String::with_capacity(html.len());
+        let mut rest = html;
+        while let Some(idx) = rest.find(PREFIX) {
+            out.push_str(&rest[..idx]);
+            let after = &rest[idx + PREFIX.len()..];
+            let hash: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_hexdigit())
+                .collect();
+            if hash.len() == 64 {
+                if let Ok((bytes, mime, _)) = self.resolve_attachment_bytes(&hash) {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    out.push_str(&format!("data:{mime};base64,{b64}"));
+                    rest = &after[hash.len()..];
+                    continue;
+                }
+            }
+            out.push_str(PREFIX);
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+
+    pub fn migrate_inline_base64_images(&self) -> Result<usize, String> {
+        if self.attachments_dir().is_none() {
+            return Ok(0);
+        }
+        let candidates: Vec<(String, String)> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, content_html FROM notes
+                     WHERE is_encrypted = 0 AND content_html LIKE '%data:image/%'",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows: Vec<(String, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            rows
+        };
+
+        let mut migrated_images = 0usize;
+        for (note_id, html) in candidates {
+            let mut updated_html = String::with_capacity(html.len());
+            let mut rest = html.as_str();
+            let mut changed = false;
+
+            while let Some(pos) = rest.find("data:image/") {
+                updated_html.push_str(&rest[..pos]);
+                let after = &rest[pos..];
+                let end_idx = after
+                    .find(|c: char| c == '"' || c == '\'' || c == ')' || c.is_whitespace())
+                    .unwrap_or(after.len());
+                let uri = &after[..end_idx];
+
+                if let Some((meta, b64_part)) =
+                    uri.strip_prefix("data:").and_then(|s| s.split_once(","))
+                {
+                    if meta.contains(";base64") {
+                        let mime = meta.split(';').next().unwrap_or("image/png");
+                        let cleaned_b64: String =
+                            b64_part.chars().filter(|c| !c.is_whitespace()).collect();
+                        if let Ok(bytes) =
+                            base64::engine::general_purpose::STANDARD.decode(&cleaned_b64)
+                        {
+                            let ext = ext_from_mime(mime);
+                            let fname = format!("imagen.{ext}");
+                            if let Ok(info) =
+                                self.save_attachment_bytes(&note_id, &fname, mime, &bytes)
+                            {
+                                updated_html.push_str(&info.asset_url);
+                                rest = &after[end_idx..];
+                                changed = true;
+                                migrated_images += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                updated_html.push_str(uri);
+                rest = &after[end_idx..];
+            }
+            updated_html.push_str(rest);
+
+            if changed {
+                let conn = self.conn.lock().map_err(|e| e.to_string())?;
+                let _ = conn.execute(
+                    "UPDATE notes SET content_html = ?1 WHERE id = ?2",
+                    params![updated_html, note_id],
+                );
+            }
+        }
+
+        Ok(migrated_images)
+    }
+
+    pub fn cleanup_orphan_attachments(&self) -> Result<usize, String> {
+        let orphans: Vec<String> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT a.hash_sha256 FROM attachments a
+                     LEFT JOIN note_attachments na ON na.hash_sha256 = a.hash_sha256
+                     WHERE na.hash_sha256 IS NULL",
+                )
+                .map_err(|e| e.to_string())?;
+            let hashes: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            for h in &hashes {
+                let _ = conn.execute("DELETE FROM attachments WHERE hash_sha256 = ?1", params![h]);
+            }
+            hashes
+        };
+
+        if let Some(dir) = self.attachments_dir() {
+            for h in &orphans {
+                let _ = std::fs::remove_file(dir.join(h));
+            }
+        }
+        Ok(orphans.len())
+    }
+
+    pub fn create_full_backup_zip(&self) -> Result<String, String> {
+        let Some(dir) = self.data_dir() else {
+            return Err("No hay ruta física de base de datos disponible".into());
+        };
+        let backups_dir = dir.join("backups");
+        std::fs::create_dir_all(&backups_dir)
+            .map_err(|e| format!("No se pudo crear la carpeta de respaldos: {e}"))?;
+
+        let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let tmp_db = backups_dir.join(format!(".tmp-minerva-{stamp}.db"));
+        let tmp_db_str = tmp_db.to_string_lossy().to_string();
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute("VACUUM INTO ?1", params![tmp_db_str])
+                .map_err(|e| format!("Error creando instantánea SQLite: {e}"))?;
+        }
+
+        let zip_path = backups_dir.join(format!("minerva-full-backup-{stamp}.zip"));
+        let file = std::fs::File::create(&zip_path)
+            .map_err(|e| format!("No se pudo crear el archivo .zip de respaldo: {e}"))?;
+        let mut zip = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        let db_bytes = std::fs::read(&tmp_db)
+            .map_err(|e| format!("Error leyendo instantánea temporal: {e}"))?;
+        zip.start_file("minerva.db", opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(&db_bytes).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&tmp_db);
+
+        if let Some(att_dir) = self.attachments_dir() {
+            if att_dir.exists() {
+                if let Ok(entries) = std::fs::read_dir(&att_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            if let (Some(fname), Ok(bytes)) =
+                                (p.file_name().and_then(|s| s.to_str()), std::fs::read(&p))
+                            {
+                                let entry_name = format!("attachments/{fname}");
+                                zip.start_file(entry_name, opts)
+                                    .map_err(|e| e.to_string())?;
+                                zip.write_all(&bytes).map_err(|e| e.to_string())?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(zip_path.to_string_lossy().to_string())
     }
 
     /// Soft-deletes a note (moves it to Trash) and removes it from FTS search index.
@@ -614,7 +1449,7 @@ impl Database {
 
         let note = conn
             .query_row(
-                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
                 params![id],
                 map_note,
             )
@@ -622,37 +1457,165 @@ impl Database {
 
         conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO notes_fts (note_id, title, content_plain) VALUES (?1, ?2, ?3)",
-            params![note.id, note.title, note.content_plain],
-        )
-        .map_err(|e| e.to_string())?;
+        if !note.is_encrypted {
+            conn.execute(
+                "INSERT INTO notes_fts (note_id, title, content_plain) VALUES (?1, ?2, ?3)",
+                params![note.id, note.title, note.content_plain],
+            )
+            .map_err(|e| e.to_string())?;
+        }
 
         Ok(note)
     }
 
     /// Permanently removes a single note from SQLite.
     pub fn purge_note(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
-            .map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM notes WHERE id = ?1", params![id])
-            .map_err(|e| e.to_string())?;
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM notes WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        let _ = self.cleanup_orphan_attachments();
         Ok(())
     }
 
     /// Permanently deletes all notes currently in Trash.
     pub fn empty_trash(&self) -> Result<usize, String> {
+        let deleted = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "DELETE FROM notes_fts WHERE note_id IN (SELECT id FROM notes WHERE deleted_at IS NOT NULL)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM notes WHERE deleted_at IS NOT NULL", [])
+                .map_err(|e| e.to_string())?
+        };
+        let _ = self.cleanup_orphan_attachments();
+        Ok(deleted)
+    }
+
+    // ==================== GLOBAL FTS5 SEARCH WITH SNIPPETS ====================
+
+    pub fn search_notes_global(&self, query: &str) -> Result<Vec<GlobalSearchHit>, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fts_query = build_fts_query(trimmed);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT n.id, n.title, n.folder_id, n.editor_mode, n.plain_language,
+                        snippet(notes_fts, 2, '[[H]]', '[[/H]]', ' … ', 20) AS snip,
+                        n.updated_at
+                 FROM notes n
+                 INNER JOIN notes_fts f ON f.note_id = n.id
+                 WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL AND n.is_encrypted = 0
+                 ORDER BY bm25(notes_fts), n.updated_at DESC
+                 LIMIT 50",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![fts_query], |row| {
+                Ok(GlobalSearchHit {
+                    note_id: row.get(0)?,
+                    title: row.get(1)?,
+                    folder_id: row.get(2)?,
+                    editor_mode: row.get(3)?,
+                    plain_language: row.get(4)?,
+                    snippet: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    updated_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    // ==================== NOTE COMMENTS ====================
+
+    pub fn list_note_comments(&self, note_id: &str) -> Result<Vec<NoteComment>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, note_id, anchor_id, quote, body, resolved, created_at, updated_at
+                 FROM note_comments
+                 WHERE note_id = ?1
+                 ORDER BY resolved ASC, created_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![note_id], map_comment)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
+    pub fn create_note_comment(&self, input: CreateCommentInput) -> Result<NoteComment, String> {
+        let body = input.body.trim();
+        if body.is_empty() {
+            return Err("El comentario no puede estar vacío".into());
+        }
+        let now = now_local_str();
+        let comment = NoteComment {
+            id: Uuid::new_v4().to_string(),
+            note_id: input.note_id,
+            anchor_id: input.anchor_id,
+            quote: input.quote.trim().chars().take(180).collect(),
+            body: body.to_string(),
+            resolved: false,
+            created_at: now.clone(),
+            updated_at: now,
+        };
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "DELETE FROM notes_fts WHERE note_id IN (SELECT id FROM notes WHERE deleted_at IS NOT NULL)",
-            [],
+            "INSERT INTO note_comments (id, note_id, anchor_id, quote, body, resolved, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
+            params![
+                comment.id,
+                comment.note_id,
+                comment.anchor_id,
+                comment.quote,
+                comment.body,
+                comment.created_at,
+                comment.updated_at
+            ],
         )
         .map_err(|e| e.to_string())?;
-        let deleted = conn
-            .execute("DELETE FROM notes WHERE deleted_at IS NOT NULL", [])
+        Ok(comment)
+    }
+
+    pub fn set_comment_resolved(&self, id: &str, resolved: bool) -> Result<NoteComment, String> {
+        let now = now_local_str();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let affected = conn
+            .execute(
+                "UPDATE note_comments SET resolved = ?1, updated_at = ?2 WHERE id = ?3",
+                params![if resolved { 1 } else { 0 }, now, id],
+            )
             .map_err(|e| e.to_string())?;
-        Ok(deleted)
+        if affected == 0 {
+            return Err("El comentario no existe".into());
+        }
+        conn.query_row(
+            "SELECT id, note_id, anchor_id, quote, body, resolved, created_at, updated_at
+             FROM note_comments WHERE id = ?1",
+            params![id],
+            map_comment,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_note_comment(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM note_comments WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     // ==================== EVENTS / REMINDERS ====================
@@ -1015,6 +1978,11 @@ impl Database {
                         settings.editor_width_mode = pair.1;
                     }
                 }
+                "default_new_note_mode" => {
+                    if pair.1 == "ask" || pair.1 == "rich" || pair.1 == "plain" {
+                        settings.default_new_note_mode = pair.1;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1025,6 +1993,12 @@ impl Database {
         settings.editor_zoom = settings.editor_zoom.clamp(75, 200);
         if settings.editor_width_mode != "full" && settings.editor_width_mode != "standard" {
             settings.editor_width_mode = "standard".to_string();
+        }
+        if settings.default_new_note_mode != "ask"
+            && settings.default_new_note_mode != "rich"
+            && settings.default_new_note_mode != "plain"
+        {
+            settings.default_new_note_mode = "ask".to_string();
         }
         settings.export_dir = settings
             .export_dir
@@ -1061,6 +2035,10 @@ impl Database {
             ),
             ("editor_zoom", settings.editor_zoom.to_string()),
             ("editor_width_mode", settings.editor_width_mode.clone()),
+            (
+                "default_new_note_mode",
+                settings.default_new_note_mode.clone(),
+            ),
         ];
         for (k, v) in pairs {
             conn.execute(
@@ -1101,7 +2079,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let note = conn
             .query_row(
-                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
+                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
                  FROM notes WHERE id = ?1",
                 params![note_id],
                 map_note,
@@ -1109,6 +2087,10 @@ impl Database {
             .optional()
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "La nota no existe".to_string())?;
+
+        if note.is_encrypted {
+            return Err("Las notas cifradas no guardan instantáneas en texto plano".into());
+        }
 
         let reason_str = reason
             .as_deref()
@@ -1192,7 +2174,7 @@ impl Database {
         // Save current note state as a pre-restore safety snapshot
         if let Some(current) = conn
             .query_row(
-                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
+                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
                  FROM notes WHERE id = ?1",
                 params![snap.note_id],
                 map_note,
@@ -1234,7 +2216,7 @@ impl Database {
         .map_err(|e| e.to_string())?;
 
         conn.query_row(
-            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
              FROM notes WHERE id = ?1",
             params![snap.note_id],
             map_note,
@@ -1403,7 +2385,7 @@ impl Database {
             let conn = self.conn.lock().map_err(|e| e.to_string())?;
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, folder_id, title, content_html, content_plain, is_pinned, deleted_at, created_at, updated_at
+                    "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
                      FROM notes ORDER BY updated_at DESC",
                 )
                 .map_err(|e| e.to_string())?;
@@ -1525,6 +2507,45 @@ fn build_fts_query(raw: &str) -> String {
     }
 }
 
+fn guess_mime_from_filename(name: &str) -> &'static str {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        _ => "application/octet-stream",
+    }
+}
+
+fn ext_from_mime(mime: &str) -> &'static str {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        _ => "bin",
+    }
+}
+
 fn map_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
     Ok(Note {
         id: row.get(0)?,
@@ -1533,9 +2554,13 @@ fn map_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         content_html: row.get(3)?,
         content_plain: row.get(4)?,
         is_pinned: row.get::<_, i64>(5)? != 0,
-        deleted_at: row.get(6)?,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
+        editor_mode: row.get(6)?,
+        plain_language: row.get(7)?,
+        is_locked: row.get::<_, i64>(8)? != 0,
+        is_encrypted: row.get::<_, i64>(9)? != 0,
+        deleted_at: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
     })
 }
 
@@ -1561,6 +2586,19 @@ fn map_template(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteTemplate> {
         content_html: row.get(4)?,
         is_builtin: row.get::<_, i64>(5)? != 0,
         created_at: row.get(6)?,
+    })
+}
+
+fn map_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteComment> {
+    Ok(NoteComment {
+        id: row.get(0)?,
+        note_id: row.get(1)?,
+        anchor_id: row.get(2)?,
+        quote: row.get(3)?,
+        body: row.get(4)?,
+        resolved: row.get::<_, i64>(5)? != 0,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
     })
 }
 
@@ -1592,9 +2630,11 @@ mod tests {
     #[test]
     fn test_notes_crud_fts_and_trash_lifecycle() {
         let db = Database::open_in_memory().unwrap();
-        let folder = db.create_folder("Trabajo".into(), "#059669".into()).unwrap();
+        let folder = db
+            .create_folder("Trabajo".into(), "#059669".into(), None)
+            .unwrap();
         let renamed = db
-            .update_folder(&folder.id, "Proyectos".into(), "#2563EB".into())
+            .update_folder(&folder.id, "Proyectos".into(), "#2563EB".into(), None)
             .unwrap();
         assert_eq!(renamed.name, "Proyectos");
         assert_eq!(renamed.color, "#2563EB");
@@ -1605,6 +2645,8 @@ mod tests {
                 title: Some("Plan de arquitectura Rust".into()),
                 content_html: Some("<p>Usar <strong>Tauri</strong> con SQLite</p>".into()),
                 content_plain: Some("Usar Tauri con SQLite".into()),
+                editor_mode: None,
+                plain_language: None,
             })
             .unwrap();
 
@@ -1740,6 +2782,8 @@ mod tests {
                 title: Some("Borrador v1".into()),
                 content_html: Some("<p>Versión inicial</p>".into()),
                 content_plain: Some("Versión inicial".into()),
+                editor_mode: None,
+                plain_language: None,
             })
             .unwrap();
         let s1 = db.create_note_snapshot(&note.id, Some("auto".into())).unwrap();
@@ -1753,6 +2797,9 @@ mod tests {
             content_html: "<p>Versión modificada</p>".into(),
             content_plain: "Versión modificada".into(),
             is_pinned: false,
+            editor_mode: None,
+            plain_language: None,
+            is_locked: None,
         })
         .unwrap();
 
@@ -1771,6 +2818,7 @@ mod tests {
                 spellcheck_enabled: false,
                 editor_zoom: 125,
                 editor_width_mode: "full".into(),
+                default_new_note_mode: "plain".into(),
             })
             .unwrap();
         let loaded = db.get_settings().unwrap();
@@ -1778,5 +2826,212 @@ mod tests {
         assert!(!loaded.spellcheck_enabled);
         assert_eq!(loaded.editor_zoom, 125);
         assert_eq!(loaded.editor_width_mode, "full");
+        assert_eq!(loaded.default_new_note_mode, "plain");
+    }
+
+    #[test]
+    fn test_plain_mode_language_and_lock_toggle() {
+        let db = Database::open_in_memory().unwrap();
+        let plain_note = db
+            .create_note(CreateNoteInput {
+                folder_id: None,
+                title: Some("Script SQL".into()),
+                content_html: Some("<pre><code class=\"language-sql\">SELECT 1;</code></pre>".into()),
+                content_plain: Some("SELECT 1;".into()),
+                editor_mode: Some("plain".into()),
+                plain_language: Some("sql".into()),
+            })
+            .unwrap();
+        assert_eq!(plain_note.editor_mode, "plain");
+        assert_eq!(plain_note.plain_language, "sql");
+        assert!(!plain_note.is_locked);
+
+        let locked = db.toggle_lock_note(&plain_note.id).unwrap();
+        assert!(locked.is_locked);
+
+        let converted = db
+            .update_note(UpdateNoteInput {
+                id: plain_note.id.clone(),
+                folder_id: None,
+                title: "Script SQL".into(),
+                content_html: "<p>SELECT 1;</p>".into(),
+                content_plain: "SELECT 1;".into(),
+                is_pinned: false,
+                editor_mode: Some("rich".into()),
+                plain_language: Some("plaintext".into()),
+                is_locked: Some(false),
+            })
+            .unwrap();
+        assert_eq!(converted.editor_mode, "rich");
+        assert!(!converted.is_locked);
+    }
+
+    #[test]
+    fn test_note_comments_and_global_fts_search() {
+        let db = Database::open_in_memory().unwrap();
+        let note = db
+            .create_note(CreateNoteInput {
+                folder_id: None,
+                title: Some("Especificación Minerva".into()),
+                content_html: Some("<p>Motor SQLite con búsqueda instantánea.</p>".into()),
+                content_plain: Some("Motor SQLite con búsqueda instantánea.".into()),
+                editor_mode: Some("rich".into()),
+                plain_language: None,
+            })
+            .unwrap();
+
+        let hits = db.search_notes_global("SQLite").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].note_id, note.id);
+        assert!(hits[0].snippet.contains("[[H]]SQLite[[/H]]"));
+
+        let c = db
+            .create_note_comment(CreateCommentInput {
+                note_id: note.id.clone(),
+                anchor_id: "cmt-1".into(),
+                quote: "Motor SQLite".into(),
+                body: "Verificar índices WAL".into(),
+            })
+            .unwrap();
+        assert!(!c.resolved);
+        assert_eq!(db.list_note_comments(&note.id).unwrap().len(), 1);
+
+        let resolved = db.set_comment_resolved(&c.id, true).unwrap();
+        assert!(resolved.resolved);
+
+        db.delete_note_comment(&c.id).unwrap();
+        assert!(db.list_note_comments(&note.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_nested_folders_cycle_prevention_and_filtering() {
+        let db = Database::open_in_memory().unwrap();
+        let root = db.create_folder("Empresa".into(), "#2563EB".into(), None).unwrap();
+        let child = db
+            .create_folder("Ingeniería".into(), "#059669".into(), Some(root.id.clone()))
+            .unwrap();
+        let grand = db
+            .create_folder("Rust".into(), "#D97706".into(), Some(child.id.clone()))
+            .unwrap();
+
+        assert!(db
+            .create_folder("Nivel4".into(), "#000000".into(), Some(grand.id.clone()))
+            .is_err());
+        assert!(db
+            .update_folder(&root.id, "Empresa".into(), "#2563EB".into(), Some(child.id.clone()))
+            .is_err());
+
+        let _note = db
+            .create_note(CreateNoteInput {
+                folder_id: Some(grand.id.clone()),
+                title: Some("Memoria Rust".into()),
+                content_html: Some("<p>Ownership</p>".into()),
+                content_plain: Some("Ownership".into()),
+                editor_mode: Some("rich".into()),
+                plain_language: None,
+            })
+            .unwrap();
+
+        assert_eq!(db.list_notes(Some(&root.id), None).unwrap().len(), 1);
+        assert_eq!(db.list_notes(Some(&child.id), None).unwrap().len(), 1);
+        assert_eq!(db.list_notes(Some(&grand.id), None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_note_encryption_decrypt_update_and_fts_exclusion() {
+        let db = Database::open_in_memory().unwrap();
+        let note = db
+            .create_note(CreateNoteInput {
+                folder_id: None,
+                title: Some("Claves privadas".into()),
+                content_html: Some("<p>PIN secreto 9944</p>".into()),
+                content_plain: Some("PIN secreto 9944".into()),
+                editor_mode: Some("rich".into()),
+                plain_language: None,
+            })
+            .unwrap();
+
+        assert_eq!(db.list_notes(None, Some("9944")).unwrap().len(), 1);
+
+        let enc = db.encrypt_note(&note.id, "mi-pass-fuerte").unwrap();
+        assert!(enc.is_encrypted);
+        assert!(enc.content_plain.is_empty());
+        assert!(!enc.content_html.contains("9944"));
+
+        assert!(db.list_notes(None, Some("9944")).unwrap().is_empty());
+        assert!(db.search_notes_global("9944").unwrap().is_empty());
+        assert!(db.decrypt_note_view(&note.id, "incorrecta").is_err());
+
+        let dec = db.decrypt_note_view(&note.id, "mi-pass-fuerte").unwrap();
+        assert_eq!(dec.plain, "PIN secreto 9944");
+
+        let upd = db
+            .update_encrypted_note(UpdateEncryptedNoteInput {
+                id: note.id.clone(),
+                password: "mi-pass-fuerte".into(),
+                folder_id: None,
+                title: "Claves privadas".into(),
+                content_html: "<p>Nuevo PIN 7788</p>".into(),
+                content_plain: "Nuevo PIN 7788".into(),
+                is_pinned: false,
+                editor_mode: None,
+                plain_language: None,
+            })
+            .unwrap();
+        assert!(upd.is_encrypted);
+        assert!(db.list_notes(None, Some("7788")).unwrap().is_empty());
+
+        let dec2 = db.decrypt_note_view(&note.id, "mi-pass-fuerte").unwrap();
+        assert_eq!(dec2.plain, "Nuevo PIN 7788");
+
+        let plain_again = db.remove_note_encryption(&note.id, "mi-pass-fuerte").unwrap();
+        assert!(!plain_again.is_encrypted);
+        assert_eq!(plain_again.content_plain, "Nuevo PIN 7788");
+        assert_eq!(db.list_notes(None, Some("7788")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_attachment_sha256_deduplication_and_orphan_cleanup() {
+        let tmp_dir = std::env::temp_dir().join(format!("minerva-att-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("test.db");
+        let db = Database::open_in_temp_dir(&db_path).unwrap();
+
+        let n1 = db
+            .create_note(CreateNoteInput {
+                folder_id: None,
+                title: Some("N1".into()),
+                content_html: Some("<p>A</p>".into()),
+                content_plain: Some("A".into()),
+                editor_mode: None,
+                plain_language: None,
+            })
+            .unwrap();
+        let n2 = db
+            .create_note(CreateNoteInput {
+                folder_id: None,
+                title: Some("N2".into()),
+                content_html: Some("<p>B</p>".into()),
+                content_plain: Some("B".into()),
+                editor_mode: None,
+                plain_language: None,
+            })
+            .unwrap();
+
+        let sample = b"contenido-imagen-identico";
+        let a1 = db.save_attachment_bytes(&n1.id, "foto.png", "image/png", sample).unwrap();
+        let a2 = db.save_attachment_bytes(&n2.id, "copia.png", "image/png", sample).unwrap();
+        assert_eq!(a1.hash_sha256, a2.hash_sha256);
+
+        let att_file = tmp_dir.join("attachments").join(&a1.hash_sha256);
+        assert!(att_file.exists());
+
+        db.remove_note_attachment(&n1.id, &a1.hash_sha256).unwrap();
+        assert!(att_file.exists());
+
+        db.remove_note_attachment(&n2.id, &a1.hash_sha256).unwrap();
+        assert!(!att_file.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -1,15 +1,17 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use base64::Engine;
 use tauri::{AppHandle, Manager, State};
 #[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
 use crate::db::models::{
-    AppSettings, BackupSnapshot, CreateEventInput, CreateNoteInput, CreateTemplateInput, DataInfo,
-    ExportResult, Folder, ImportedDocument, Note, NoteSnapshot, NoteTemplate, ReminderEvent,
-    UpdateEventInput, UpdateNoteInput,
+    AppSettings, AttachmentInfo, BackupSnapshot, CreateCommentInput, CreateEventInput,
+    CreateNoteInput, CreateTemplateInput, DataInfo, DecryptedNoteContent, ExportResult, Folder,
+    GlobalSearchHit, ImportedDocument, Note, NoteComment, NoteSnapshot, NoteTemplate,
+    ReminderEvent, UpdateEncryptedNoteInput, UpdateEventInput, UpdateNoteInput,
 };
 use crate::db::Database;
 use crate::export;
@@ -29,8 +31,9 @@ pub fn create_folder(
     state: State<'_, AppState>,
     name: String,
     color: String,
+    parent_id: Option<String>,
 ) -> Result<Folder, String> {
-    state.db.create_folder(name, color)
+    state.db.create_folder(name, color, parent_id)
 }
 
 #[tauri::command]
@@ -39,8 +42,9 @@ pub fn update_folder(
     id: String,
     name: String,
     color: String,
+    parent_id: Option<String>,
 ) -> Result<Folder, String> {
-    state.db.update_folder(&id, name, color)
+    state.db.update_folder(&id, name, color, parent_id)
 }
 
 #[tauri::command]
@@ -91,6 +95,11 @@ pub fn toggle_pin_note(state: State<'_, AppState>, id: String) -> Result<Note, S
 }
 
 #[tauri::command]
+pub fn toggle_lock_note(state: State<'_, AppState>, id: String) -> Result<Note, String> {
+    state.db.toggle_lock_note(&id)
+}
+
+#[tauri::command]
 pub fn delete_note(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.db.delete_note(&id)
 }
@@ -108,6 +117,151 @@ pub fn purge_note(state: State<'_, AppState>, id: String) -> Result<(), String> 
 #[tauri::command]
 pub fn empty_trash(state: State<'_, AppState>) -> Result<usize, String> {
     state.db.empty_trash()
+}
+
+#[tauri::command]
+pub fn search_notes_global(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<GlobalSearchHit>, String> {
+    state.db.search_notes_global(&query)
+}
+
+#[tauri::command]
+pub fn list_note_comments(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Vec<NoteComment>, String> {
+    state.db.list_note_comments(&note_id)
+}
+
+#[tauri::command]
+pub fn create_note_comment(
+    state: State<'_, AppState>,
+    input: CreateCommentInput,
+) -> Result<NoteComment, String> {
+    state.db.create_note_comment(input)
+}
+
+#[tauri::command]
+pub fn set_comment_resolved(
+    state: State<'_, AppState>,
+    id: String,
+    resolved: bool,
+) -> Result<NoteComment, String> {
+    state.db.set_comment_resolved(&id, resolved)
+}
+
+#[tauri::command]
+pub fn delete_note_comment(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_note_comment(&id)
+}
+
+#[tauri::command]
+pub fn encrypt_note(
+    state: State<'_, AppState>,
+    id: String,
+    password: String,
+) -> Result<Note, String> {
+    state.db.encrypt_note(&id, &password)
+}
+
+#[tauri::command]
+pub fn decrypt_note_view(
+    state: State<'_, AppState>,
+    id: String,
+    password: String,
+) -> Result<DecryptedNoteContent, String> {
+    state.db.decrypt_note_view(&id, &password)
+}
+
+#[tauri::command]
+pub fn update_encrypted_note(
+    state: State<'_, AppState>,
+    input: UpdateEncryptedNoteInput,
+) -> Result<Note, String> {
+    state.db.update_encrypted_note(input)
+}
+
+#[tauri::command]
+pub fn remove_note_encryption(
+    state: State<'_, AppState>,
+    id: String,
+    password: String,
+) -> Result<Note, String> {
+    state.db.remove_note_encryption(&id, &password)
+}
+
+#[tauri::command]
+pub fn save_attachment_base64(
+    state: State<'_, AppState>,
+    note_id: String,
+    original_name: String,
+    mime_type: String,
+    data_base64: String,
+) -> Result<AttachmentInfo, String> {
+    let raw_b64 = data_base64
+        .split_once(",")
+        .map(|(_, b)| b)
+        .unwrap_or(&data_base64);
+    let cleaned: String = raw_b64.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&cleaned)
+        .map_err(|e| format!("Datos Base64 inválidos: {e}"))?;
+    state
+        .db
+        .save_attachment_bytes(&note_id, &original_name, &mime_type, &bytes)
+}
+
+#[tauri::command]
+pub fn attach_file_to_note(
+    state: State<'_, AppState>,
+    note_id: String,
+    file_path: String,
+) -> Result<AttachmentInfo, String> {
+    let path = PathBuf::from(&file_path);
+    if !path.exists() || !path.is_file() {
+        return Err("El archivo seleccionado no existe".into());
+    }
+    state.db.attach_file_from_path(&note_id, &path)
+}
+
+#[tauri::command]
+pub fn list_note_attachments(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Vec<AttachmentInfo>, String> {
+    state.db.list_note_attachments(&note_id)
+}
+
+#[tauri::command]
+pub fn remove_note_attachment(
+    state: State<'_, AppState>,
+    note_id: String,
+    hash_sha256: String,
+) -> Result<(), String> {
+    state.db.remove_note_attachment(&note_id, &hash_sha256)
+}
+
+#[tauri::command]
+pub fn open_attachment_in_os(
+    state: State<'_, AppState>,
+    hash_sha256: String,
+) -> Result<(), String> {
+    let (bytes, _mime, orig_name) = state.db.resolve_attachment_bytes(&hash_sha256)?;
+    let safe_name = export::sanitize_filename(&orig_name);
+    let tmp_dir = std::env::temp_dir().join("minerva-open-attachments");
+    std::fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("No se pudo preparar archivo temporal: {e}"))?;
+    let target = tmp_dir.join(format!("{}_{}", &hash_sha256[..8], safe_name));
+    std::fs::write(&target, bytes)
+        .map_err(|e| format!("No se pudo escribir archivo temporal: {e}"))?;
+    open_path_in_os(&target)
+}
+
+#[tauri::command]
+pub fn create_full_backup_zip(state: State<'_, AppState>) -> Result<String, String> {
+    state.db.create_full_backup_zip()
 }
 
 #[tauri::command]
@@ -390,9 +544,23 @@ fn open_path_in_os(p: &PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+fn resolve_pm_json_assets(
+    db: &Database,
+    pm_json: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let val = pm_json?;
+    let raw = serde_json::to_string(&val).ok()?;
+    if !raw.contains("http://minerva-asset.localhost/") {
+        return Some(val);
+    }
+    let resolved = db.resolve_asset_urls_to_data_uris(&raw);
+    serde_json::from_str(&resolved).ok().or(Some(val))
+}
+
 #[tauri::command]
 pub async fn export_note_to_path(
     app: AppHandle,
+    state: State<'_, AppState>,
     title: String,
     html: String,
     prosemirror_json: Option<serde_json::Value>,
@@ -401,10 +569,12 @@ pub async fn export_note_to_path(
 ) -> Result<ExportResult, String> {
     let path = PathBuf::from(&target_path);
     let fmt = format.trim().trim_start_matches('.').to_ascii_lowercase();
+    let resolved_html = state.db.resolve_asset_urls_to_data_uris(&html);
     if fmt == "pdf" {
-        return export::export_pdf_direct(&app, &title, &html, &path).await;
+        return export::export_pdf_direct(&app, &title, &resolved_html, &path).await;
     }
-    let bytes = export::render_note_bytes(&fmt, &title, &html, prosemirror_json.as_ref())?;
+    let resolved_pm = resolve_pm_json_assets(&state.db, prosemirror_json);
+    let bytes = export::render_note_bytes(&fmt, &title, &resolved_html, resolved_pm.as_ref())?;
     export::write_bytes_to_file(&path, &bytes, &fmt)
 }
 
@@ -421,11 +591,13 @@ pub async fn quick_export_note(
     let fmt = format.trim().trim_start_matches('.').to_ascii_lowercase();
     let stem = export::sanitize_filename(&title);
     let target = export::resolve_unique_path(&dir, &stem, &fmt);
+    let resolved_html = state.db.resolve_asset_urls_to_data_uris(&html);
 
     if fmt == "pdf" {
-        return export::export_pdf_direct(&app, &title, &html, &target).await;
+        return export::export_pdf_direct(&app, &title, &resolved_html, &target).await;
     }
-    let bytes = export::render_note_bytes(&fmt, &title, &html, prosemirror_json.as_ref())?;
+    let resolved_pm = resolve_pm_json_assets(&state.db, prosemirror_json);
+    let bytes = export::render_note_bytes(&fmt, &title, &resolved_html, resolved_pm.as_ref())?;
     export::write_bytes_to_file(&target, &bytes, &fmt)
 }
 
@@ -438,9 +610,17 @@ pub fn export_notes_batch(
     target_path: Option<String>,
     as_zip: Option<bool>,
 ) -> Result<ExportResult, String> {
-    let notes = state.db.list_notes(folder_id.as_deref(), None)?;
+    let mut notes: Vec<Note> = state
+        .db
+        .list_notes(folder_id.as_deref(), None)?
+        .into_iter()
+        .filter(|n| !n.is_encrypted)
+        .collect();
     if notes.is_empty() {
-        return Err("No hay notas activas para exportar en la selección".into());
+        return Err("No hay notas activas (no cifradas) para exportar en la selección".into());
+    }
+    for n in &mut notes {
+        n.content_html = state.db.resolve_asset_urls_to_data_uris(&n.content_html);
     }
     let dir = resolve_export_dir_path(&app, &state.db)?;
     let fmt = format.trim().trim_start_matches('.').to_ascii_lowercase();
