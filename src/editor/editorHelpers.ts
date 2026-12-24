@@ -196,24 +196,6 @@ export function extractDocumentOutline(editor: Editor): OutlineHeading[] {
   return headings;
 }
 
-// ==================== TAGS (#tags) & WIKI LINKS ([[Nota]]) ====================
-
-const TAG_REGEX = /(?:^|[\s(])#([\p{L}\p{N}_-]{2,32})/gu;
-
-export function extractTagsFromText(text: string): string[] {
-  if (!text) return [];
-  const found = new Set<string>();
-  let match: RegExpExecArray | null;
-  TAG_REGEX.lastIndex = 0;
-  while ((match = TAG_REGEX.exec(text)) !== null) {
-    const tag = match[1].toLocaleLowerCase("es-ES");
-    // Ignore pure hex color codes like #2563eb or #fff
-    if (/^[0-9a-f]{3}$|^[0-9a-f]{6}$/i.test(tag)) continue;
-    found.add(tag);
-  }
-  return Array.from(found);
-}
-
 // ==================== RICH EDITOR BLOCK / LINE OPERATIONS ====================
 
 function findMovableBlockContext(editor: Editor): {

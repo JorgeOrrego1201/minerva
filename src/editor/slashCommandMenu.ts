@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/core";
-import type { Note, ReminderEvent } from "../types";
+import type { NoteSummary, ReminderEvent } from "../types";
 import { escapeHtml, formatFullDateEs, formatTimeHM, parseLocalIso } from "../utils/date";
 import { icons } from "../utils/icons";
 
@@ -13,7 +13,7 @@ export interface SlashItem {
 }
 
 export interface EditorPopupMenuHooks {
-  getNotes: () => Note[];
+  getNotes: () => NoteSummary[];
   getTags: () => string[];
   getEvents?: () => ReminderEvent[];
   onTriggerImageUpload: () => void;

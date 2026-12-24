@@ -60,7 +60,6 @@ import {
   dedupeRichBlocks,
   duplicateRichBlockOrSelection,
   extractDocumentOutline,
-  extractTagsFromText,
   getChecklistProgress,
   manageChecklistItems,
   moveRichBlock,
@@ -87,6 +86,7 @@ import type {
   Note,
   NoteComment,
   NoteEditorMode,
+  NoteSummary,
   NoteTemplate,
   ReminderEvent,
 } from "../types";
@@ -98,6 +98,7 @@ import {
   pad2,
   parseLocalIso,
 } from "../utils/date";
+import { summarizeNote } from "../utils/noteSummary";
 import {
   batchExportDialog,
   confirmDialog,
@@ -188,7 +189,6 @@ const TABLE_GRID_ROWS = 8;
 const TABLE_GRID_COLS = 8;
 
 export interface NotesViewCallbacks {
-  onNotesChanged?: (notes: Note[]) => void;
   onScheduleTask?: (taskText: string, noteId: string, noteTitle: string) => void;
   onGetEvents?: () => ReminderEvent[];
   onOpenEvent?: (eventId: string) => void;
@@ -218,9 +218,11 @@ export class NotesView {
   private root: HTMLElement;
   private callbacks: NotesViewCallbacks;
   private folders: Folder[] = [];
-  private notes: Note[] = [];
-  private allActiveNotesCache: Note[] = [];
-  private trashedNotes: Note[] = [];
+  private notes: NoteSummary[] = [];
+  private allActiveNotesCache: NoteSummary[] = [];
+  private trashedNotes: NoteSummary[] = [];
+  /** Saves shown so far: a list requested before one of them is out of date. */
+  private shownSaves = 0;
   private viewingTrash = false;
   private selectedFolderId: string | null = null;
   private selectedTag: string | null = null;
@@ -632,6 +634,7 @@ export class NotesView {
     const choice = await batchExportDialog(this.folders, this.selectedFolderId);
     if (!choice) return;
     this.setExportingState(true);
+    showStatusToast("Exportando las notas. Puedes seguir usando Minerva.", "info");
     try {
       const result = await api.exportNotesBatch({
         folderId: choice.folderId,
@@ -703,7 +706,7 @@ export class NotesView {
     showStatusToast(`Nota "${created.title}" creada`, "success");
   }
 
-  public getAllNotes(): Note[] {
+  public getAllNotes(): NoteSummary[] {
     return this.allActiveNotesCache.length > 0 ? this.allActiveNotesCache : this.notes;
   }
 
@@ -2155,6 +2158,8 @@ export class NotesView {
       .querySelector("#btn-add-folder")!
       .addEventListener("click", () => void this.promptCreateFolder());
 
+    this.bindNotesList();
+
     // Trash controls
     this.trashToggleBtnEl.addEventListener("click", async () => {
       if (!(await this.confirmLeaveActiveNote())) return;
@@ -3008,7 +3013,7 @@ export class NotesView {
     return prevFolderId;
   }
 
-  private openNoteContextMenu(note: Note, clientX: number, clientY: number): void {
+  private openNoteContextMenu(note: NoteSummary, clientX: number, clientY: number): void {
     this.closeNoteContextMenu();
     const menu = document.createElement("div");
     menu.id = "minerva-note-ctx-menu";
@@ -3544,7 +3549,7 @@ export class NotesView {
   private collectAllTags(): string[] {
     const counts = new Map<string, number>();
     for (const n of this.allActiveNotesCache) {
-      for (const t of extractTagsFromText(`${n.title} ${n.contentPlain}`)) {
+      for (const t of n.tags) {
         counts.set(t, (counts.get(t) ?? 0) + 1);
       }
     }
@@ -3604,18 +3609,18 @@ export class NotesView {
     const isTagSearch = cleanQuery.startsWith("#") && cleanQuery.length > 1;
     const ftsParam = isTagSearch ? null : cleanQuery || null;
 
+    const savesBefore = this.shownSaves;
     const [activeList, allActive, trashedList] = await Promise.all([
       api.listNotes(this.selectedFolderId, ftsParam),
       this.selectedFolderId || ftsParam ? api.listNotes(null, null) : Promise.resolve(null),
       api.listTrashedNotes(),
     ]);
 
+    if (this.shownSaves !== savesBefore) return this.refreshNotes();
+
+    const tagQuery = cleanQuery.slice(1).toLocaleLowerCase("es-ES");
     this.notes = isTagSearch
-      ? activeList.filter((n) =>
-          extractTagsFromText(`${n.title} ${n.contentPlain}`).some((t) =>
-            t.includes(cleanQuery.slice(1).toLocaleLowerCase("es-ES"))
-          )
-        )
+      ? activeList.filter((n) => n.tags.some((t) => t.includes(tagQuery)))
       : activeList;
     this.allActiveNotesCache = allActive ?? activeList;
     this.trashedNotes = trashedList;
@@ -3636,19 +3641,66 @@ export class NotesView {
     this.renderTags();
     this.renderNotesList();
     this.tabsSplitCtrl?.renderTabs();
-    this.renderBacklinks();
+    void this.renderBacklinks();
     void this.tabsSplitCtrl?.refreshSplit();
-    this.callbacks.onNotesChanged?.(this.allActiveNotesCache);
   }
 
-  private renderNotesList(): void {
+  /** Updates only the saved note: reading and drawing every note again would interrupt typing. */
+  private async showSavedNote(saved: Note): Promise<void> {
+    const cached = this.allActiveNotesCache.find((n) => n.id === saved.id);
+    if (!cached || this.viewingTrash || this.searchQuery.trim()) return this.refreshNotes();
+    this.shownSaves++;
+
+    // Folder, pin and lock have their own commands and may have changed during the write
+    const { folderId, isPinned, isLocked } = cached;
+    const summary = { ...summarizeNote(saved), folderId, isPinned, isLocked };
+    const update = (list: NoteSummary[]) => list.map((n) => (n.id === saved.id ? summary : n));
+    this.notes = update(this.notes);
+    this.allActiveNotesCache = update(this.allActiveNotesCache).sort(
+      (a, b) => Number(b.isPinned) - Number(a.isPinned) || b.updatedAt.localeCompare(a.updatedAt)
+    );
+
+    if (cached.tags.join() !== summary.tags.join()) this.renderTags();
+    this.updateNoteCard(saved.id);
+    this.tabsSplitCtrl?.noteSaved(saved.id, cached.title !== summary.title);
+  }
+
+  /** Draws one card again, in the position it has now. */
+  private updateNoteCard(noteId: string): void {
+    const items = this.visibleNotes();
+    const index = items.findIndex((n) => n.id === noteId);
+    const old = this.findNoteCard(noteId);
+    if (index < 0 && !old) return;
+    if (index < 0 || !old) return this.renderNotesList();
+
+    const hadFocus = old === document.activeElement;
+    const next = this.notesListEl.children[index];
+    const holder = document.createElement("template");
+    holder.innerHTML = this.noteCardHtml(items[index]).trim();
+    const card = holder.content.firstElementChild as HTMLElement;
+    if (next === old) {
+      old.replaceWith(card);
+    } else {
+      old.remove();
+      this.notesListEl.insertBefore(card, this.notesListEl.children[index] ?? null);
+    }
+    if (hadFocus) card.focus({ preventScroll: true });
+  }
+
+  private findNoteCard(noteId: string): HTMLElement | null {
+    return this.notesListEl.querySelector<HTMLElement>(`[data-note-id="${noteId}"]`);
+  }
+
+  private markActiveCard(): void {
+    this.notesListEl.querySelector(".note-card.active")?.classList.remove("active");
+    if (this.activeNote) this.findNoteCard(this.activeNote.id)?.classList.add("active");
+  }
+
+  /** Notes of the current view, with its filters and order. */
+  private visibleNotes(): NoteSummary[] {
     let items = [...(this.viewingTrash ? this.trashedNotes : this.notes)];
     if (!this.viewingTrash && this.selectedTag) {
-      items = items.filter(
-        (n) =>
-          !n.isEncrypted &&
-          extractTagsFromText(`${n.title} ${n.contentPlain}`).includes(this.selectedTag!)
-      );
+      items = items.filter((n) => n.tags.includes(this.selectedTag!));
     }
 
     if (!this.viewingTrash && this.noteQuickFilter !== "all") {
@@ -3659,7 +3711,7 @@ export class NotesView {
           case "plain":
             return n.editorMode === "plain";
           case "tasks":
-            return !n.isEncrypted && (n.contentHtml || "").includes('data-type="taskItem"');
+            return n.hasTasks;
           case "encrypted":
             return n.isEncrypted;
           default:
@@ -3685,6 +3737,11 @@ export class NotesView {
       });
     }
 
+    return items;
+  }
+
+  private renderNotesList(): void {
+    const items = this.visibleNotes();
     if (items.length === 0) {
       this.notesListEl.innerHTML = `<div class="list-empty">${
         this.viewingTrash
@@ -3694,77 +3751,79 @@ export class NotesView {
       return;
     }
 
-    const folderMap = new Map(this.folders.map((f) => [f.id, f]));
-    this.notesListEl.innerHTML = items
-      .map((n) => {
-        const active = this.activeNote?.id === n.id;
-        const folder = n.folderId ? folderMap.get(n.folderId) : null;
-        const snippet = n.isEncrypted
-          ? "Contenido cifrado — haz clic para desbloquear"
-          : (n.contentPlain || "Sin contenido").replace(/\s+/g, " ").slice(0, 88);
-        const noteTags = n.isEncrypted
-          ? []
-          : extractTagsFromText(`${n.title} ${n.contentPlain}`).slice(0, 3);
-        const modeBadge = n.isEncrypted
-          ? `<span class="note-mode-badge note-enc-badge" title="Nota cifrada (Argon2id + AES-256-GCM)">${icons.shieldLock(10)}</span>`
-          : n.editorMode === "plain"
-            ? `<span class="note-mode-badge" title="Nota en Estilo Básico (${escapeHtml(n.plainLanguage)})">${escapeHtml(getPlainLanguageBadge(n.plainLanguage))}</span>`
-            : "";
-        const lockIcon =
-          n.isLocked && !n.isEncrypted
-            ? `<span class="lock-inline" title="Solo lectura">${icons.lock(11)}</span>`
-            : "";
-        return `
-          <div class="note-card ${active ? "active" : ""} ${n.deletedAt ? "trashed-card" : ""}" data-note-id="${n.id}" draggable="${!n.deletedAt}" tabindex="0" role="button">
-            <div class="note-card-top">
-              <span class="note-card-title">${n.isPinned ? `<span class="pin-inline">${icons.pin(12)}</span>` : ""}${lockIcon}${escapeHtml(n.title || "Sin título")}</span>
-              ${modeBadge}
-            </div>
-            <p class="note-card-snippet">${escapeHtml(snippet)}</p>
-            ${
-              noteTags.length > 0
-                ? `<div class="note-card-tags">${noteTags.map((t) => `<span class="mini-hash-tag">#${escapeHtml(t)}</span>`).join("")}</div>`
-                : ""
-            }
-            <div class="note-card-meta">
-              ${folder ? `<span class="mini-tag"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(folder.name)}</span>` : "<span></span>"}
-              <span class="note-date">${escapeHtml(formatRelativeDateEs(n.deletedAt ?? n.updatedAt))}</span>
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+    this.notesListEl.innerHTML = items.map((n) => this.noteCardHtml(n)).join("");
+  }
 
-    const itemMap = new Map(items.map((n) => [n.id, n]));
-    this.notesListEl.querySelectorAll<HTMLElement>("[data-note-id]").forEach((card) => {
-      const noteId = card.dataset.noteId!;
-      card.addEventListener("click", () => {
-        void this.selectNote(noteId);
-      });
-      card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          void this.selectNote(noteId);
+  private noteCardHtml(n: NoteSummary): string {
+    const active = this.activeNote?.id === n.id;
+    const folder = n.folderId ? this.folders.find((f) => f.id === n.folderId) : null;
+    const snippet = n.isEncrypted
+      ? "Contenido cifrado — haz clic para desbloquear"
+      : (n.excerpt || "Sin contenido").slice(0, 88);
+    const noteTags = n.tags.slice(0, 3);
+    const modeBadge = n.isEncrypted
+      ? `<span class="note-mode-badge note-enc-badge" title="Nota cifrada (Argon2id + AES-256-GCM)">${icons.shieldLock(10)}</span>`
+      : n.editorMode === "plain"
+        ? `<span class="note-mode-badge" title="Nota en Estilo Básico (${escapeHtml(n.plainLanguage)})">${escapeHtml(getPlainLanguageBadge(n.plainLanguage))}</span>`
+        : "";
+    const lockIcon =
+      n.isLocked && !n.isEncrypted
+        ? `<span class="lock-inline" title="Solo lectura">${icons.lock(11)}</span>`
+        : "";
+    return `
+      <div class="note-card ${active ? "active" : ""} ${n.deletedAt ? "trashed-card" : ""}" data-note-id="${n.id}" draggable="${!n.deletedAt}" tabindex="0" role="button">
+        <div class="note-card-top">
+          <span class="note-card-title">${n.isPinned ? `<span class="pin-inline">${icons.pin(12)}</span>` : ""}${lockIcon}${escapeHtml(n.title || "Sin título")}</span>
+          ${modeBadge}
+        </div>
+        <p class="note-card-snippet">${escapeHtml(snippet)}</p>
+        ${
+          noteTags.length > 0
+            ? `<div class="note-card-tags">${noteTags.map((t) => `<span class="mini-hash-tag">#${escapeHtml(t)}</span>`).join("")}</div>`
+            : ""
         }
-      });
-      card.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        const note = itemMap.get(noteId);
-        if (note) this.openNoteContextMenu(note, e.clientX, e.clientY);
-      });
-      card.addEventListener("dragstart", (e) => {
-        if (card.getAttribute("draggable") !== "true") {
-          e.preventDefault();
-          return;
-        }
-        e.dataTransfer?.setData("application/x-minerva-note", noteId);
-        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-        card.classList.add("dragging");
-      });
-      card.addEventListener("dragend", () => {
-        card.classList.remove("dragging");
-      });
+        <div class="note-card-meta">
+          ${folder ? `<span class="mini-tag"><span class="dot" style="background:${escapeHtml(folder.color)}"></span>${escapeHtml(folder.name)}</span>` : "<span></span>"}
+          <span class="note-date">${escapeHtml(formatRelativeDateEs(n.deletedAt ?? n.updatedAt))}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  /** One listener for all the cards, so that a single one can be drawn again. */
+  private bindNotesList(): void {
+    const list = this.notesListEl;
+    const cardOf = (e: Event) => (e.target as Element).closest<HTMLElement>("[data-note-id]");
+    list.addEventListener("click", (e) => {
+      const card = cardOf(e);
+      if (card) void this.selectNote(card.dataset.noteId!);
     });
+    list.addEventListener("keydown", (e) => {
+      const card = cardOf(e);
+      if (!card || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      void this.selectNote(card.dataset.noteId!);
+    });
+    list.addEventListener("contextmenu", (e) => {
+      const card = cardOf(e);
+      if (!card) return;
+      e.preventDefault();
+      const pool = this.viewingTrash ? this.trashedNotes : this.notes;
+      const note = pool.find((n) => n.id === card.dataset.noteId);
+      if (note) this.openNoteContextMenu(note, e.clientX, e.clientY);
+    });
+    list.addEventListener("dragstart", (e) => {
+      const card = cardOf(e);
+      if (!card) return;
+      if (card.getAttribute("draggable") !== "true") {
+        e.preventDefault();
+        return;
+      }
+      e.dataTransfer?.setData("application/x-minerva-note", card.dataset.noteId!);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      card.classList.add("dragging");
+    });
+    list.addEventListener("dragend", (e) => cardOf(e)?.classList.remove("dragging"));
   }
 
   private applyActiveNoteModeAndLock(): void {
@@ -4120,7 +4179,7 @@ export class NotesView {
     this.updateWordCount();
     this.updateChecklistProgress();
     this.tabsSplitCtrl?.trackTab(note.id);
-    this.renderBacklinks();
+    void this.renderBacklinks();
     void this.commentsCtrl?.loadForNote(note, decryptedComments);
     void this.attachmentsCtrl?.loadForNote(note.id, !this.isActiveNoteEditable(), isEncryptedLocked);
     if (!isPlain && !isEncryptedLocked) {
@@ -4130,7 +4189,7 @@ export class NotesView {
       this.refreshOutline(); // drops the headings of the previous note
       this.tableBar?.hide();
     }
-    this.renderNotesList();
+    this.markActiveCard();
     if (isEncryptedLocked) {
       this.root.querySelector<HTMLInputElement>("#encrypted-gate-input")?.focus();
     }
@@ -4163,15 +4222,15 @@ export class NotesView {
 
   // ==================== BACKLINKS & CHECKLIST PROGRESS ====================
 
-  private renderBacklinks(): void {
-    if (!this.activeNote || this.isActiveNotePlain()) {
+  private async renderBacklinks(): Promise<void> {
+    const noteId = this.activeNote?.id;
+    if (this.backlinksSectionEl.dataset.noteId !== noteId) {
       this.backlinksSectionEl.classList.add("hidden");
-      return;
     }
-    const needle = `minerva-note://${this.activeNote.id}`;
-    const incoming = this.allActiveNotesCache.filter(
-      (n) => n.id !== this.activeNote!.id && (n.contentHtml || "").includes(needle)
-    );
+    const incoming =
+      noteId && !this.isActiveNotePlain() ? await api.listBacklinks(noteId).catch(() => []) : [];
+    if (this.activeNote?.id !== noteId) return;
+    this.backlinksSectionEl.dataset.noteId = noteId ?? "";
     if (incoming.length === 0) {
       this.backlinksSectionEl.classList.add("hidden");
       return;
@@ -4279,7 +4338,7 @@ export class NotesView {
     if (!updated.isEncrypted) {
       await this.maybeCreateAutoSnapshot(updated);
     }
-    await this.refreshNotes();
+    await this.showSavedNote(updated);
   }
 
   private onNoteSaveFailed(err: unknown): void {

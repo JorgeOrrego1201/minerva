@@ -748,6 +748,9 @@ body.is-resizing-col .split-pane {
 }
 
 .note-card {
+  /* Cards out of view are not laid out: there can be thousands */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 92px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);

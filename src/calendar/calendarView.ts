@@ -4,6 +4,7 @@ import {
   type CalendarViewMode,
   type DisplayEvent,
   type Note,
+  type NoteSummary,
   type ReminderEvent,
 } from "../types";
 import {
@@ -73,7 +74,7 @@ function eventLabel(ev: ReminderEvent): string {
 export class CalendarView {
   private root: HTMLElement;
   private events: ReminderEvent[] = [];
-  private getNotes: () => Note[];
+  private getNotes: () => NoteSummary[];
   private onOpenNote: (noteId: string) => void;
   private onTodayCountChanged?: (count: number) => void;
   private modal: EventModal;
@@ -99,7 +100,7 @@ export class CalendarView {
 
   constructor(
     root: HTMLElement,
-    getNotes: () => Note[],
+    getNotes: () => NoteSummary[],
     onOpenNote: (noteId: string) => void,
     onTodayCountChanged?: (count: number) => void,
     onCreateMeetingNote?: (ev: ReminderEvent) => Promise<Note>

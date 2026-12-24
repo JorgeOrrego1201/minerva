@@ -2,6 +2,7 @@ import { api } from "../api";
 import {
   CATEGORY_PRESETS,
   type Note,
+  type NoteSummary,
   type RecurrenceRule,
   type ReminderEvent,
 } from "../types";
@@ -51,7 +52,7 @@ export class EventModal {
     this.onCreateMeetingNote = onCreateMeetingNote;
   }
 
-  public open(defaults: EventModalDefaults, notes: Note[]): void {
+  public open(defaults: EventModalDefaults, notes: NoteSummary[]): void {
     this.editingEvent = defaults.event ?? null;
     this.isDirty = false;
     const ev = this.editingEvent;

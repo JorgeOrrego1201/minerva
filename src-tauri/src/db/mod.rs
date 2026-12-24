@@ -1,5 +1,6 @@
 pub mod models;
 mod recurrence;
+mod tags;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use self::recurrence::Series;
 use self::models::{
     AppSettings, AttachmentInfo, BackupSnapshot, CreateCommentInput, CreateEventInput,
     CreateNoteInput, CreateTemplateInput, DataInfo, DecryptedNoteContent, Folder, GlobalSearchHit,
-    ExportedNote, Note, NoteComment, NoteSnapshot, NoteTemplate, ReminderEvent, UpdateEncryptedNoteInput,
+    ExportedNote, Note, NoteComment, NoteLink, NoteSnapshot, NoteSummary, NoteTemplate, ReminderEvent, UpdateEncryptedNoteInput,
     UpdateEventInput, UpdateNoteInput, WindowGeometry,
 };
 
@@ -24,6 +25,12 @@ pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
 /// Schema version stored in `PRAGMA user_version`. Databases up to v2.1 have 0.
 /// To change the schema, raise it and add a step in `run_migrations`.
 const SCHEMA_VERSION: i64 = 3;
+
+/// Columns read by `map_note` and `map_summary`, for a query on `notes n`.
+const NOTE_COLUMNS: &str = "n.id, n.folder_id, n.title, n.content_html, n.content_plain, n.is_pinned, n.editor_mode, n.plain_language, n.is_locked, n.is_encrypted, n.deleted_at, n.created_at, n.updated_at";
+const SUMMARY_COLUMNS: &str = "n.id, n.folder_id, n.title, instr(n.content_html, 'data-type=\"taskItem\"') > 0, n.content_plain, n.is_pinned, n.editor_mode, n.plain_language, n.is_locked, n.is_encrypted, n.deleted_at, n.created_at, n.updated_at";
+/// Same as `EXCERPT_LENGTH` in `src/utils/noteSummary.ts`.
+const EXCERPT_CHARS: usize = 120;
 
 /// Minimum for new encryptions. Notes encrypted with a shorter one still open.
 const MIN_PASSWORD_CHARS: usize = 10;
@@ -824,81 +831,48 @@ impl Database {
 
     // ==================== NOTES & TRASH ====================
 
+    /// Active notes with their content, for exporting. The interface uses `list_note_summaries`.
     pub fn list_notes(
         &self,
         folder_id: Option<&str>,
         search_query: Option<&str>,
     ) -> Result<Vec<Note>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let query_trimmed = search_query.map(str::trim).filter(|s| !s.is_empty());
-
-        let subtree_ids: Option<HashSet<String>> = match folder_id {
-            Some(fid) => {
-                let ids = Self::collect_folder_subtree_ids_locked(&conn, fid)?;
-                Some(ids.into_iter().collect())
-            }
-            None => None,
-        };
-
-        let mut rows = if let Some(q) = query_trimmed {
-            let fts_query = build_fts_query(q);
-            let mut stmt = conn
-                .prepare(
-                    "SELECT n.id, n.folder_id, n.title, n.content_html, n.content_plain, n.is_pinned, n.editor_mode, n.plain_language, n.is_locked, n.is_encrypted, n.deleted_at, n.created_at, n.updated_at
-                     FROM notes n
-                     INNER JOIN notes_fts f ON f.note_id = n.id
-                     WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL AND n.is_encrypted = 0
-                     ORDER BY n.is_pinned DESC, n.updated_at DESC",
-                )
-                .map_err(|e| e.to_string())?;
-            let res = stmt
-                .query_map(params![fts_query], map_note)
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            res
-        } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
-                     FROM notes WHERE deleted_at IS NULL
-                     ORDER BY is_pinned DESC, updated_at DESC",
-                )
-                .map_err(|e| e.to_string())?;
-            let res = stmt
-                .query_map([], map_note)
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            res
-        };
-
-        if let Some(allowed) = subtree_ids {
-            rows.retain(|n| {
-                n.folder_id
-                    .as_deref()
-                    .map(|fid| allowed.contains(fid))
-                    .unwrap_or(false)
-            });
-        }
-        Ok(rows)
+        active_notes_locked(&conn, NOTE_COLUMNS, map_note, folder_id, search_query, |n| &n.folder_id)
     }
 
-    pub fn list_trashed_notes(&self) -> Result<Vec<Note>, String> {
+    pub fn list_note_summaries(
+        &self,
+        folder_id: Option<&str>,
+        search_query: Option<&str>,
+    ) -> Result<Vec<NoteSummary>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at
-                 FROM notes WHERE deleted_at IS NOT NULL
-                 ORDER BY deleted_at DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], map_note)
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(rows)
+        active_notes_locked(&conn, SUMMARY_COLUMNS, map_summary, folder_id, search_query, |n| {
+            &n.folder_id
+        })
+    }
+
+    pub fn list_trashed_notes(&self) -> Result<Vec<NoteSummary>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS} FROM notes n
+             WHERE n.deleted_at IS NOT NULL ORDER BY n.deleted_at DESC"
+        );
+        query_all(&conn, &sql, params![], map_summary)
+    }
+
+    /// Active notes with a link to `id`. Links inside encrypted notes can't be read.
+    pub fn list_backlinks(&self, id: &str) -> Result<Vec<NoteLink>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        query_all(
+            &conn,
+            "SELECT id, title FROM notes
+             WHERE deleted_at IS NULL AND is_encrypted = 0 AND id <> ?1
+               AND instr(content_html, ?2) > 0
+             ORDER BY updated_at DESC",
+            params![id, format!("minerva-note://{id}")],
+            |row| Ok(NoteLink { id: row.get(0)?, title: row.get(1)? }),
+        )
     }
 
     pub fn get_note(&self, id: &str) -> Result<Option<Note>, String> {
@@ -1694,9 +1668,17 @@ impl Database {
     }
 
     /// Writes a consistent copy of the database to a new file.
+    /// It reads through its own connection, so the app can go on using the database meanwhile.
     pub fn copy_to(&self, target: &Path) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("VACUUM INTO ?1", params![target.to_string_lossy()])
+        let path = self
+            .db_path
+            .as_ref()
+            .ok_or("No hay ruta física de base de datos disponible")?;
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|conn| {
+                conn.busy_timeout(std::time::Duration::from_secs(5))?;
+                conn.execute("VACUUM INTO ?1", params![target.to_string_lossy()])
+            })
             .map_err(|e| format!("Error copiando la base de datos: {e}"))?;
         Ok(())
     }
@@ -2756,7 +2738,7 @@ impl Database {
     }
 
     /// Creates a consistent SQLite backup file inside `<data_dir>/backups/` using VACUUM INTO.
-    pub fn create_sqlite_backup(&self) -> Result<String, String> {
+    pub fn create_sqlite_backup(&self) -> Result<PathBuf, String> {
         let Some(dir) = self.data_dir() else {
             return Err("No hay ruta física de base de datos disponible".into());
         };
@@ -2767,7 +2749,7 @@ impl Database {
         let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
         let target = backups_dir.join(format!("minerva-backup-{stamp}.db"));
         self.copy_to(&target)?;
-        Ok(target.to_string_lossy().to_string())
+        Ok(target)
     }
 }
 
@@ -2877,6 +2859,56 @@ fn build_fts_query(raw: &str) -> String {
     } else {
         tokens.join(" AND ")
     }
+}
+
+fn query_all<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params, map).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// Active notes of a folder and its subfolders, or of all of them, pinned first.
+fn active_notes_locked<T>(
+    conn: &Connection,
+    columns: &str,
+    map: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    folder_id: Option<&str>,
+    search_query: Option<&str>,
+    folder_of: impl Fn(&T) -> &Option<String>,
+) -> Result<Vec<T>, String> {
+    let mut rows = match search_query.map(str::trim).filter(|q| !q.is_empty()) {
+        Some(query) => query_all(
+            conn,
+            &format!(
+                "SELECT {columns} FROM notes n
+                 INNER JOIN notes_fts f ON f.note_id = n.id
+                 WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL AND n.is_encrypted = 0
+                 ORDER BY n.is_pinned DESC, n.updated_at DESC"
+            ),
+            params![build_fts_query(query)],
+            map,
+        )?,
+        None => query_all(
+            conn,
+            &format!(
+                "SELECT {columns} FROM notes n WHERE n.deleted_at IS NULL
+                 ORDER BY n.is_pinned DESC, n.updated_at DESC"
+            ),
+            params![],
+            map,
+        )?,
+    };
+    if let Some(id) = folder_id {
+        let subtree: HashSet<String> =
+            Database::collect_folder_subtree_ids_locked(conn, id)?.into_iter().collect();
+        rows.retain(|n| folder_of(n).as_ref().is_some_and(|f| subtree.contains(f)));
+    }
+    Ok(rows)
 }
 
 fn note_by_id_locked(conn: &Connection, id: &str) -> Result<Option<Note>, String> {
@@ -3071,6 +3103,50 @@ fn map_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
     })
+}
+
+fn map_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSummary> {
+    let title: String = row.get(2)?;
+    let plain: String = row.get(4)?;
+    let is_encrypted = row.get::<_, i64>(9)? != 0;
+    let (excerpt, tags) = if is_encrypted {
+        (String::new(), Vec::new())
+    } else {
+        (excerpt_of(&plain), tags::extract_tags(&format!("{title} {plain}")))
+    };
+    Ok(NoteSummary {
+        id: row.get(0)?,
+        folder_id: row.get(1)?,
+        title,
+        excerpt,
+        tags,
+        has_tasks: row.get(3)?,
+        is_pinned: row.get::<_, i64>(5)? != 0,
+        editor_mode: row.get(6)?,
+        plain_language: row.get(7)?,
+        is_locked: row.get::<_, i64>(8)? != 0,
+        is_encrypted,
+        deleted_at: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+    })
+}
+
+/// Start of a text on a single line, reading only as much as needed.
+fn excerpt_of(text: &str) -> String {
+    let mut excerpt = String::new();
+    let mut chars = 0;
+    for word in text.split_whitespace() {
+        let separator = (chars > 0).then_some(' ');
+        for c in separator.into_iter().chain(word.chars()) {
+            if chars == EXCERPT_CHARS {
+                return excerpt;
+            }
+            excerpt.push(c);
+            chars += 1;
+        }
+    }
+    excerpt
 }
 
 fn map_snapshot(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSnapshot> {
@@ -4205,6 +4281,65 @@ mod tests {
             .execute("INSERT INTO notes_fts (notes_fts) VALUES ('integrity-check')", [])
             .unwrap();
         assert!(!db.search_notes_global("perro").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn add(db: &Database, title: &str, html: &str, plain: &str) -> Note {
+        db.create_note(CreateNoteInput {
+            folder_id: None,
+            title: Some(title.into()),
+            content_html: Some(html.into()),
+            content_plain: Some(plain.into()),
+            editor_mode: None,
+            plain_language: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn summaries_describe_the_note_and_reveal_nothing_encrypted() {
+        let db = Database::open_in_memory().unwrap();
+        let text = format!("  Primera\n\nlínea #Casa {}", "ñ".repeat(200));
+        let tasks = r#"<ul data-type="taskList"><li data-type="taskItem">x</li></ul>"#;
+        let note = add(&db, "Compra #urgente", tasks, &text);
+
+        let summary = db.list_note_summaries(None, Some("urgente")).unwrap().remove(0);
+        assert_eq!(summary.id, note.id);
+        assert!(summary.excerpt.starts_with("Primera línea #Casa ñ"));
+        assert_eq!(summary.excerpt.chars().count(), EXCERPT_CHARS);
+        assert_eq!(summary.tags, ["urgente", "casa"]);
+        assert!(summary.has_tasks);
+
+        db.encrypt_note(&note.id, "contraseña-larga").unwrap();
+        let summary = db.list_note_summaries(None, None).unwrap().remove(0);
+        assert!(summary.is_encrypted && !summary.has_tasks);
+        assert!(summary.excerpt.is_empty() && summary.tags.is_empty());
+    }
+
+    #[test]
+    fn backlinks_come_from_active_notes() {
+        let db = Database::open_in_memory().unwrap();
+        let target = add(&db, "Destino", "<p></p>", "");
+        let link = format!(r#"<a href="minerva-note://{}">[[Destino]]</a>"#, target.id);
+        let source = add(&db, "Origen", &link, "[[Destino]]");
+        let trashed = add(&db, "Borrada", &link, "[[Destino]]");
+        db.delete_note(&trashed.id).unwrap();
+
+        let links = db.list_backlinks(&target.id).unwrap();
+        assert_eq!(links, [NoteLink { id: source.id, title: "Origen".into() }]);
+    }
+
+    #[test]
+    fn copying_the_database_does_not_block_it() {
+        let (dir, db) = temp_db("copy");
+        add(&db, "Guardada", "<p>x</p>", "x");
+        let target = dir.join("copia.db");
+        let in_use = db.conn.lock().unwrap();
+        db.copy_to(&target).unwrap();
+        drop(in_use);
+        let copy = Database::open_without_seed(&target).unwrap();
+        assert_eq!(copy.list_notes(None, None).unwrap().len(), 1);
+        drop((db, copy));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

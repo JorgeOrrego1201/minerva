@@ -782,7 +782,10 @@ class MinervaApp {
       });
     bindBackupButton(
       "#btn-backup-zip",
-      async () => announceBackup(await api.createFullBackupZip()),
+      async () => {
+        showStatusToast("Creando el respaldo. Puedes seguir usando Minerva.", "info");
+        announceBackup(await api.createFullBackupZip());
+      },
       "No se pudo crear el respaldo"
     );
     bindBackupButton(

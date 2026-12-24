@@ -101,6 +101,56 @@ describe("NotesView: guardado al cambiar de nota", () => {
     await vi.waitFor(async () => expect((await api.getNote(a.id))!.folderId).toBe(folder.id));
     expect(update).not.toHaveBeenCalled();
   });
+
+  it("al guardar solo cambia la tarjeta de esa nota, y la pone la primera", async () => {
+    await view.openNoteById(b.id);
+    const card = (id: string) => root.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!;
+    const untouched = card(a.id);
+    const listed = vi.spyOn(api, "listNotes");
+    vi.spyOn(api, "updateNote").mockImplementation(async (input) => ({
+      ...b,
+      ...input,
+      updatedAt: "2999-01-01T00:00:00",
+    }));
+    typeTitle("B #nueva");
+    expect(await view.flushPendingSave()).toBe(true);
+
+    expect(listed).not.toHaveBeenCalled();
+    expect(card(a.id)).toBe(untouched);
+    expect(root.querySelector(".note-card")).toBe(card(b.id));
+    expect(card(b.id).querySelector(".note-card-title")!.textContent).toBe("B #nueva");
+    expect(card(b.id).classList.contains("active")).toBe(true);
+    expect(root.querySelector('[data-tag-filter="nueva"]')).not.toBeNull();
+    expect(view.getAllNotes()[0].id).toBe(b.id);
+  });
+
+  it("una lista pedida antes de guardar no devuelve la nota a su estado anterior", async () => {
+    const old = await api.listNotes();
+    let answer!: (notes: typeof old) => void;
+    vi.spyOn(api, "listNotes").mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const loading = view.load();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    typeTitle("A guardada");
+    expect(await view.flushPendingSave()).toBe(true);
+    answer(old);
+    await loading;
+    expect(view.getAllNotes().find((n) => n.id === a.id)!.title).toBe("A guardada");
+  });
+
+  it("muestra las notas que enlazan con la abierta", async () => {
+    await api.createNote({
+      title: "Origen",
+      contentHtml: `<p><a href="minerva-note://${a.id}">[[A]]</a></p>`,
+      contentPlain: "[[A]]",
+    });
+    await view.openNoteById(a.id);
+    await vi.waitFor(() =>
+      expect(root.querySelector("[data-backlink-id]")?.textContent).toContain("Origen")
+    );
+    await view.openNoteById(b.id);
+    await sleep(20);
+    expect(root.querySelector("#backlinks-heading")!.closest(".hidden")).not.toBeNull();
+  });
 });
 
 describe("NotesView: notas cifradas", () => {

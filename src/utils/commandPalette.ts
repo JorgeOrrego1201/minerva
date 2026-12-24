@@ -1,4 +1,5 @@
-import type { Note, ReminderEvent } from "../types";
+import { api } from "../api";
+import type { NoteSummary, ReminderEvent } from "../types";
 import { escapeHtml, foldText, formatRelativeDateEs, formatTimeHM } from "./date";
 import { icons } from "./icons";
 import { closeModal, createModal, openModal } from "./modal";
@@ -14,7 +15,7 @@ export interface PaletteItem {
 }
 
 export interface CommandPaletteSources {
-  getNotes: () => Note[];
+  getNotes: () => NoteSummary[];
   getEvents: () => ReminderEvent[];
   onOpenNote: (noteId: string) => void;
   onOpenEvent: (eventId: string) => void;
@@ -43,6 +44,10 @@ export class CommandPalette {
   private allItems: PaletteItem[] = [];
   private filtered: PaletteItem[] = [];
   private selectedIndex = 0;
+  /** Notes found by their text, for the query that is written. */
+  private contentHits: PaletteItem[] = [];
+  private searchTimer = 0;
+  private searchSeq = 0;
 
   constructor(sources: CommandPaletteSources) {
     this.sources = sources;
@@ -67,7 +72,9 @@ export class CommandPalette {
 
     this.inputEl.addEventListener("input", () => {
       this.selectedIndex = 0;
+      this.contentHits = [];
       this.filterAndRender();
+      this.searchContents();
     });
 
     this.inputEl.addEventListener("keydown", (e) => {
@@ -266,8 +273,8 @@ export class CommandPalette {
       group: "Notas",
       icon: n.isPinned ? icons.pin(14) : icons.fileText(14),
       title: n.title || "Sin título",
-      subtitle: `${formatRelativeDateEs(n.updatedAt)} · ${(n.contentPlain || "Vacía").slice(0, 60)}`,
-      keywords: foldText(`${n.title} ${n.contentPlain}`),
+      subtitle: `${formatRelativeDateEs(n.updatedAt)} · ${(n.isEncrypted ? "Cifrada" : n.excerpt || "Vacía").slice(0, 60)}`,
+      keywords: foldText([n.title, n.excerpt, ...n.tags].join(" ")),
       run: () => this.sources.onOpenNote(n.id),
     }));
 
@@ -282,6 +289,34 @@ export class CommandPalette {
     }));
 
     this.allItems = [...notes, ...events, ...actions];
+  }
+
+  /** The lists only have the start of each note: the rest is searched in the database. */
+  private searchContents(): void {
+    const seq = ++this.searchSeq;
+    window.clearTimeout(this.searchTimer);
+    const query = this.inputEl.value.trim();
+    if (query.length < 2) return;
+    this.searchTimer = window.setTimeout(async () => {
+      const hits = await api.searchNotesGlobal(query).catch(() => []);
+      if (seq !== this.searchSeq || hits.length === 0) return;
+      const selectedId = this.filtered[this.selectedIndex]?.id;
+      this.contentHits = hits.slice(0, 10).map((hit) => ({
+        id: `note-${hit.noteId}`,
+        group: "Notas",
+        icon: icons.fileText(14),
+        title: hit.title || "Sin título",
+        subtitle: hit.snippet.replace(/\[\[\/?H\]\]/g, ""),
+        keywords: "",
+        run: () => this.sources.onOpenNote(hit.noteId),
+      }));
+      this.filterAndRender();
+      const index = this.filtered.findIndex((item) => item.id === selectedId);
+      if (index > 0) {
+        this.selectedIndex = index;
+        this.markActive();
+      }
+    }, 120);
   }
 
   private filterAndRender(): void {
@@ -300,6 +335,9 @@ export class CommandPalette {
           return terms.every((t) => hay.includes(t));
         })
         .slice(0, 24);
+      const shown = new Set(this.filtered.map((item) => item.id));
+      const notesEnd = this.filtered.filter((item) => item.group === "Notas").length;
+      this.filtered.splice(notesEnd, 0, ...this.contentHits.filter((hit) => !shown.has(hit.id)));
     }
     if (this.selectedIndex >= this.filtered.length) {
       this.selectedIndex = 0;

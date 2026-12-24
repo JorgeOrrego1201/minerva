@@ -154,7 +154,7 @@ fn test_db_backup_keeps_the_attachments_of_this_computer() {
     let db = dir.db();
     let note = add_note(&db, "Nota");
     let file = db.save_attachment_bytes(&note, "a.txt", "", b"texto").unwrap();
-    let copy = PathBuf::from(db.create_sqlite_backup().unwrap());
+    let copy = db.create_sqlite_backup().unwrap();
     add_note(&db, "Posterior");
     drop(db);
 
@@ -174,7 +174,7 @@ fn test_invalid_backups_are_rejected_without_changes() {
     let db = dir.db();
     add_note(&db, "Mía");
     let good = create_zip(&db, "minerva-full-backup-").unwrap();
-    let copy = PathBuf::from(db.create_sqlite_backup().unwrap());
+    let copy = db.create_sqlite_backup().unwrap();
     let db_bytes = fs::read(&copy).unwrap();
     let hash = crypto::sha256_hex(b"bien");
 

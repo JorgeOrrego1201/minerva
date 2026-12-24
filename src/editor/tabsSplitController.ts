@@ -1,5 +1,5 @@
 import { api } from "../api";
-import type { Note } from "../types";
+import type { NoteSummary } from "../types";
 import { escapeHtml } from "../utils/date";
 import { icons } from "../utils/icons";
 import { isModalOpen } from "../utils/modal";
@@ -7,7 +7,7 @@ import { getPlainLanguageBadge } from "./plainEditor";
 import { sanitizeNoteHtml } from "./textOperations";
 
 export interface TabsSplitHooks {
-  getAllActiveNotes: () => Note[];
+  getAllActiveNotes: () => NoteSummary[];
   getActiveNoteId: () => string | null;
   isViewVisible: () => boolean;
   onSelectNote: (noteId: string) => Promise<void>;
@@ -180,6 +180,12 @@ export class TabsSplitController {
       }
       await this.refreshSplit();
     }
+  }
+
+  /** Updates what is shown of a note after saving it. */
+  public noteSaved(noteId: string, titleChanged: boolean): void {
+    this.renderTabs();
+    if (titleChanged || noteId === this.splitNoteId) void this.refreshSplit();
   }
 
   public async refreshSplit(): Promise<void> {

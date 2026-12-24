@@ -196,13 +196,13 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ## 10. Fase 7 — Rendimiento, seguridad y estructura
 
-- [ ] **7.1** Mover respaldo, importación, exportación en lote y cifrado a `spawn_blocking`. Mostrar progreso e impedir ejecuciones duplicadas.
-- [ ] **7.2** Crear un resumen de nota para la lista, sin contenido completo. Debe incluir extracto, etiquetas y si contiene tareas.
-- [ ] **7.3** Resolver en el backend los enlaces entrantes y la búsqueda por contenido de la paleta. Hoy ambos dependen de tener todas las notas completas en memoria.
-- [ ] **7.4** Tras autoguardar, actualizar solo la nota modificada. Virtualizar la lista únicamente si las mediciones siguen siendo malas.
-- [ ] **7.5** Agrupar la escritura de la posición de la ventana, que ahora se guarda en cada evento de movimiento.
-- [ ] **7.6** Activar la CSP. Partir de `default-src 'self'` y permitir solo IPC, `minerva-asset`, `data:` y `blob:` donde se necesiten. Probar en la app compilada, incluidos pegado de imágenes, PDF e impresión.
-- [ ] **7.7** Restringir `open_file_in_os` y `reveal_in_folder` a archivos exportados por Minerva o elegidos por el usuario. Pedir confirmación al abrir adjuntos ejecutables.
+- [x] **7.1** Mover respaldo, importación, exportación en lote y cifrado a `spawn_blocking`. Mostrar progreso e impedir ejecuciones duplicadas.
+- [x] **7.2** Crear un resumen de nota para la lista, sin contenido completo. Debe incluir extracto, etiquetas y si contiene tareas.
+- [x] **7.3** Resolver en el backend los enlaces entrantes y la búsqueda por contenido de la paleta. Hoy ambos dependen de tener todas las notas completas en memoria.
+- [x] **7.4** Tras autoguardar, actualizar solo la nota modificada. Virtualizar la lista únicamente si las mediciones siguen siendo malas.
+- [x] **7.5** Agrupar la escritura de la posición de la ventana, que ahora se guarda en cada evento de movimiento.
+- [x] **7.6** Activar la CSP. Partir de `default-src 'self'` y permitir solo IPC, `minerva-asset`, `data:` y `blob:` donde se necesiten. Probar en la app compilada, incluidos pegado de imágenes, PDF e impresión.
+- [x] **7.7** Restringir `open_file_in_os` y `reveal_in_folder` a archivos exportados por Minerva o elegidos por el usuario. Pedir confirmación al abrir adjuntos ejecutables.
 - [ ] **7.8** Dividir `notesView.ts` en lista, barra de herramientas, búsqueda, carpetas y sesión de edición. Dividir `styles.css` por áreas. Hacerlo en cambios separados, sin modificar comportamiento.
 
 **Aceptación:** con 1000 notas, autoguardar no bloquea la interfaz más de 50 ms; la ventana responde durante un respaldo con 500 MB de adjuntos, y la app compilada funciona sin errores de CSP.

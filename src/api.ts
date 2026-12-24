@@ -19,7 +19,9 @@ import type {
   ImportedDocument,
   Note,
   NoteComment,
+  NoteLink,
   NoteSnapshot,
+  NoteSummary,
   NoteTemplate,
   ReminderEvent,
   RestoreOutcome,
@@ -27,6 +29,7 @@ import type {
   UpdateEventInput,
   UpdateNoteInput,
 } from "./types";
+import { summarizeNote } from "./utils/noteSummary";
 import { addMinutesIso, firstOccurrenceAfter, minutesBetween, occurrenceStart } from "./utils/date";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -118,17 +121,27 @@ export const api = {
     return invoke("delete_folder", { id });
   },
 
-  async listNotes(folderId?: string | null, searchQuery?: string | null): Promise<Note[]> {
-    if (!isTauri()) return mockStore.notes.filter((n) => !n.deletedAt);
-    return invoke<Note[]>("list_notes", {
+  async listNotes(folderId?: string | null, searchQuery?: string | null): Promise<NoteSummary[]> {
+    if (!isTauri()) return mockStore.notes.filter((n) => !n.deletedAt).map(summarizeNote);
+    return invoke<NoteSummary[]>("list_notes", {
       folderId: folderId ?? null,
       searchQuery: searchQuery ?? null,
     });
   },
 
-  async listTrashedNotes(): Promise<Note[]> {
-    if (!isTauri()) return mockStore.notes.filter((n) => Boolean(n.deletedAt));
-    return invoke<Note[]>("list_trashed_notes");
+  async listTrashedNotes(): Promise<NoteSummary[]> {
+    if (!isTauri()) return mockStore.notes.filter((n) => Boolean(n.deletedAt)).map(summarizeNote);
+    return invoke<NoteSummary[]>("list_trashed_notes");
+  },
+
+  /** Active notes that link to this one. */
+  async listBacklinks(id: string): Promise<NoteLink[]> {
+    if (!isTauri()) {
+      return mockStore.notes
+        .filter((n) => !n.deletedAt && n.id !== id && n.contentHtml.includes(`minerva-note://${id}`))
+        .map(({ id, title }) => ({ id, title }));
+    }
+    return invoke<NoteLink[]>("list_backlinks", { id });
   },
 
   async getNote(id: string): Promise<Note | null> {
