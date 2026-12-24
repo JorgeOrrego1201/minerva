@@ -1,0 +1,201 @@
+:root {
+  --bg-app: #e6ebf3;
+  --bg-sidebar: #f3f6fb;
+  --bg-toolbar: #f7f9fc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #e8edf5;
+  --bg-hover: #dbe3ef;
+  --bg-rail: #e9eef6;
+  --text-rail: #475569;
+  --text-rail-active: #4338ca;
+  --bg-rail-active: rgba(67, 56, 202, 0.14);
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #55657d;
+  --border: #ccd5e3;
+  --border-strong: #adb9cc;
+  --accent: #4338ca;
+  --accent-hover: #3730a3;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(67, 56, 202, 0.11);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.12);
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-sm: 0 3px 12px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 14px 36px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08);
+  /* Every size of the interface. The text of the notes has its own. */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 18px;
+  --radius-xs: 5px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+  --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme="dark"] {
+  --bg-app: #0a0d14;
+  --bg-sidebar: #111521;
+  --bg-toolbar: #121724;
+  --bg-surface: #151a27;
+  --bg-subtle: #1d2334;
+  --bg-hover: #283047;
+  --bg-rail: #0d1018;
+  --text-rail: #94a3b8;
+  --text-rail-active: #a5b4fc;
+  --bg-rail-active: rgba(129, 140, 248, 0.18);
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --border: rgba(203, 213, 225, 0.13);
+  --border-strong: rgba(203, 213, 225, 0.24);
+  --accent: #818cf8;
+  --accent-hover: #a5b4fc;
+  --on-accent: #0a0d14;
+  --accent-soft: rgba(129, 140, 248, 0.18);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.18);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 18px 42px rgba(0, 0, 0, 0.62);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  color: var(--text-primary);
+  background: var(--bg-app);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.22s var(--ease-fluid), color 0.22s var(--ease-fluid);
+}
+
+/* Clear accessible scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Only for screen readers */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ==================== FLUID ANIMATIONS ==================== */
+@keyframes viewFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes paperFade {
+  from {
+    opacity: 0.35;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes overlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalScaleIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.workspace-view.is-active {
+  animation: viewFadeSlide 240ms var(--ease-fluid);
+}
+
+.paper-enter {
+  animation: paperFade 220ms var(--ease-fluid);
+}
+
+.cal-view-enter {
+  animation: viewFadeSlide 200ms var(--ease-fluid);
+}

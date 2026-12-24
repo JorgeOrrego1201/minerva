@@ -1,0 +1,66 @@
+/* ==================== REDUCED MOTION & PRINT ==================== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  .nav-rail,
+  .notes-sidebar,
+  .editor-topbar,
+  .word-toolbar,
+  .plain-toolbar,
+  .lock-banner,
+  .encrypted-banner,
+  .attachments-strip,
+  .plain-gutter,
+  .link-context-bar,
+  .find-bar,
+  .editor-statusbar,
+  .outline-panel,
+  .comments-panel,
+  .split-pane,
+  .notes-tabs-bar,
+  .table-floating-bar,
+  .backlinks-section,
+  .minerva-pg-break,
+  .minerva-pg-end,
+  .editor-bubble-menu,
+  .editor-trigger-menu,
+  .minerva-image-toolbar,
+  .minerva-image-resize-handle,
+  .code-block-header,
+  .task-schedule-btn,
+  .focus-exit-pill,
+  .alert-toast-stack {
+    display: none !important;
+  }
+
+  html,
+  body,
+  #app,
+  .app-shell,
+  .workspace-container,
+  .workspace-view,
+  .notes-layout,
+  .editor-area,
+  .editor-pane,
+  .editor-body-row,
+  .editor-scroll-wrap {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  .editor-paper {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+    zoom: 1 !important;
+  }
+}

@@ -1,0 +1,232 @@
+/* ==================== STAGE 3 (v2.4): ENCRYPTION, ATTACHMENTS, SUBFOLDERS & FILTERS ==================== */
+
+/* Nested folders hierarchy */
+.folder-depth-1 {
+  margin-left: 12px;
+}
+
+.folder-depth-2 {
+  margin-left: 24px;
+}
+
+.folder-branch-glyph {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  margin-right: 1px;
+}
+
+/* Combined sort & filter bar in sidebar */
+.notes-filter-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.notes-filter-bar select {
+  width: 100%;
+}
+
+/* Encrypted note gate, banner & badges */
+.encrypted-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 16px;
+  background: rgba(37, 99, 235, 0.1);
+  border-bottom: 1px solid rgba(37, 99, 235, 0.28);
+  color: var(--text-primary);
+  font-size: var(--fs-xs);
+}
+
+.encrypted-banner > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.encrypted-gate {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: var(--bg-app);
+}
+
+.encrypted-gate-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 28px 26px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.encrypted-gate-card h3 {
+  margin: 4px 0 0;
+  font-size: var(--fs-lg);
+}
+
+.encrypted-gate-card p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.encrypted-gate-form {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.encrypted-gate-form input {
+  flex: 1;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.encrypted-gate-form input:focus {
+  border-color: var(--accent);
+}
+
+.crypto-warning-box {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: var(--text-primary);
+}
+
+.crypto-limits {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.crypto-limits ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.inline-form-error {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: #dc2626;
+}
+
+.note-enc-badge {
+  background: rgba(37, 99, 235, 0.12) !important;
+  color: var(--accent) !important;
+  border-color: rgba(37, 99, 235, 0.28) !important;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 5px;
+}
+
+.tab-enc-dot {
+  background: var(--accent-soft) !important;
+  color: var(--accent) !important;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Deduplicated Attachments Strip */
+.attachments-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-app);
+}
+
+.attachments-strip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.attachments-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.attachment-open-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-xs);
+  padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.attachment-open-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.att-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.att-size {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.attachment-del-btn {
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  padding: 3px 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.attachment-del-btn:hover {
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+}
