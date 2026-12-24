@@ -18,7 +18,9 @@ Archivos: `src-tauri/src/{lib,commands,crypto,backup,startup_error}.rs`, `src-ta
 5. Tipo espejo en `src/types.ts` y método en `src/api.ts`, **con rama `if (!isTauri())`** sobre `mockStore` para que la UI siga funcionando en el navegador.
 
 - Los argumentos se escriben `snake_case` en Rust y `camelCase` en `invoke`. Los `Option` se envían como `null`, no `undefined`.
-- Un comando síncrono se ejecuta en el hilo principal y congela la ventana. Si es pesado, hazlo `async`, como `export_note_to_path`.
+- Un comando síncrono se ejecuta en el hilo principal y congela la ventana. Si es pesado, hazlo `async` y ejecuta el trabajo con `blocking(move || ...)`: `async` por sí solo ocupa un hilo del runtime.
+- Mientras un método tiene la conexión, los comandos síncronos esperan y la ventana también. Para una lectura larga, abre otra conexión, como `copy_to`.
+- Las listas usan `NoteSummary`. `map_summary` y `summarizeNote` (`src/utils/noteSummary.ts`) deben dar lo mismo; las etiquetas se comprueban con `tags.fixtures.json`.
 - Los comandos propios no necesitan permisos; los de plugins sí, en `capabilities/default.json`, que solo cubre la ventana `main`.
 
 ## El mutex de la conexión no es reentrante
@@ -37,7 +39,7 @@ No cambies `migrate_to_v1`: no volverá a ejecutarse en las bases ya migradas. P
 1. Sube `SCHEMA_VERSION` y añade `if from < N` en `run_migrations`.
 2. En ese paso, usa `ALTER TABLE` con `DEFAULT` si es `NOT NULL`.
 3. Si lleva índice, créalo después del `ALTER`.
-4. `map_note` lee por posición: añade la columna **al final** y actualiza todos los `SELECT` que lo usan (`grep -n "is_encrypted, deleted_at" src-tauri/src/db/mod.rs`).
+4. `map_note` lee por posición: añade la columna **al final** y actualiza `NOTE_COLUMNS` y todos los `SELECT` que lo usan (`grep -n "is_encrypted, deleted_at" src-tauri/src/db/mod.rs`). `SUMMARY_COLUMNS` comparte las posiciones.
 5. `Note` en Rust, `create_note`, `Note` en `types.ts` y el mock de `createNote`.
 
 Las plantillas integradas solo se siembran si no existe ninguna: editar `seed_builtin_templates_locked` no cambia las de usuarios actuales.
@@ -67,7 +69,7 @@ El estado puramente visual (anchos de panel, pestañas abiertas) va en `localSto
 - Borrar una fila no borra su texto del archivo. Todo lo que elimine texto por cifrado llama a `mark_cleanup_pending_locked` en su transacción y después a `finish_plaintext_cleanup` (compacta FTS, `VACUUM` y vacía el WAL). Lo pendiente se reintenta al arrancar.
 - Duplicar usa `duplicate_encrypted_note`, que copia el texto cifrado tal cual.
 - El título y los adjuntos **no** se cifran (ver `SECURITY.md`). No prometas lo contrario en la UI.
-- La contraseña no se guarda ni se registra; solo vive en memoria en `NotesView.unlockedPasswords`.
+- La contraseña no se guarda ni se registra; solo vive en memoria en `NoteSession.passwords`.
 
 **Adjuntos.** El archivo está en `<datos>/attachments/<sha256>` y se comparte entre notas. El HTML lo referencia como `http://minerva-asset.localhost/<sha256>`.
 - `cleanup_orphan_attachments` borra del disco lo que no tenga fila en `note_attachments` ni aparezca en una plantilla; **no mira el HTML de las notas**. Todo método que escriba el `content_html` de una nota debe llamar a `link_html_attachments_locked` (con el HTML en claro si la nota está cifrada), o la imagen se perderá al purgar la nota original.
@@ -93,7 +95,11 @@ La ventana principal se crea en `setup` (`create: false` en `tauri.conf.json`), 
 
 ## Seguridad
 
-La CSP es `null` y el frontend tiene acceso a todos los comandos, así que un XSS en la UI equivale a acceso a archivos. Valida en Rust las rutas, URLs y hashes que lleguen por IPC (ver `open_external_url` y `resolve_attachment_bytes`).
+La CSP bloquea los scripts insertados, pero el frontend tiene acceso a todos los comandos: no la relajes con `unsafe-inline` ni `unsafe-eval` en `script-src`. Valida en Rust las rutas, URLs y hashes que lleguen por IPC (ver `open_external_url` y `resolve_attachment_bytes`).
+
+- `open_file_in_os` y `reveal_in_folder` solo aceptan rutas registradas con `AppState::remember` o dentro de `backups/`. Un comando que cree un archivo para el usuario debe registrarlo.
+- Un archivo exportado lleva siempre la extensión de su formato (`with_export_extension`).
+- Los adjuntos ejecutables (`RUNNABLE_EXTENSIONS`) se confirman con un diálogo nativo, que la interfaz no puede responder.
 
 ## Pruebas
 

@@ -16,14 +16,14 @@ el.innerHTML = `<button type="button" class="btn btn-ghost" data-item="${escapeH
 el.querySelectorAll<HTMLButtonElement>("[data-item]").forEach((b) => b.addEventListener("click", ...));
 ```
 
-- **`escapeHtml` en todo dato** de usuario, base de datos o error. La CSP es `null` y desde la ventana se llega a los comandos nativos.
+- **`escapeHtml` en todo dato** de usuario, base de datos o error. La CSP impide ejecutar scripts insertados, pero no HTML ni enlaces falsos.
 - Al reescribir `innerHTML` se pierden listeners y foco: vuelve a conectarlos.
 - En botones que actúan sobre el texto seleccionado, `mousedown` con `preventDefault()` para no perder la selección.
 - Muestra y oculta con la clase `hidden`.
 
 ## Piezas ya hechas
 
-- **Diálogos** (`utils/dialogs.ts`): `confirmDialog`, `folderDialog`, `linkDialog`... Nunca `window.alert`, `confirm` ni `prompt`. Para uno nuevo copia la estructura de `confirmDialog`: promesa, `Escape`, clic fuera, foco inicial y retirada del listener de teclado.
+- **Diálogos** (`utils/dialogs.ts`): `confirmDialog`, `folderDialog`, `linkDialog`... Nunca `window.alert`, `confirm` ni `prompt`. Para uno nuevo usa `createModal`, `openModal` y `closeModal` de `utils/modal.ts`, que resuelven foco, `Escape`, clic fuera, diálogos anidados y avisos por encima.
 - **Avisos:** `showStatusToast(msg, "info" | "success" | "error", { actionLabel, onAction })`. Los errores pasan por `friendlyErrorMessage`. Tras una acción reversible, ofrece **Deshacer** en vez de pedir confirmación; lo irreversible lleva `confirmDialog` con `danger: true`.
 - **Iconos** (`utils/icons.ts`): SVG de 24×24 en trazo, `icons.nombre(tamaño)`. Sin emojis ni fuentes de iconos.
 
@@ -31,11 +31,14 @@ el.querySelectorAll<HTMLButtonElement>("[data-item]").forEach((b) => b.addEventL
 
 ## Estilos
 
-Un solo `src/styles.css`, por secciones: `grep -n "^/\* ====" src/styles.css`. Añade las reglas en su sección, no al final. Los rótulos "v2.2", "v2.3" y "v2.4" son etapas de desarrollo, no versiones publicadas.
+`src/styles.css` solo importa los archivos de `src/styles/`, uno por área. **El orden importa**: hay reglas que dependen de ir después. Añade cada regla en el archivo de su área. Los rótulos "v2.2", "v2.3" y "v2.4" son etapas de desarrollo, no versiones publicadas.
 
-- Colores, sombras y radios con variables (`--bg-surface`, `--text-primary`, `--border`, `--accent`, `--danger`, `--radius-sm`). El tema se cambia con `data-theme` en `<html>`; define las variables nuevas en `:root` y en `[data-theme="dark"]`.
+- Colores, sombras y radios con variables (`--bg-surface`, `--text-primary`, `--border`, `--accent`, `--danger`, `--radius-sm`). El tema se cambia con `data-theme` en `<html>`; define las variables nuevas en `:root` y en `[data-theme="dark"]`. Sobre un fondo `--accent`, el texto va en `--on-accent`.
+- Tamaños de letra con `--fs-xs` a `--fs-xl` (12 a 18 px).
+- Una barra que puede no caber usa `OverflowBar` (`editor/overflowBar.ts`), que pasa los botones sobrantes a un menú.
+- CSP en `tauri.conf.json`: un origen nuevo de imágenes, fuentes o conexiones hay que añadirlo ahí. Solo se nota en la app compilada, no en el navegador.
 - Comprueba el contraste en **ambos** temas. El papel también se oscurece.
-- `z-index` en uso: modales 100, menús flotantes 150-160, menú contextual 220, avisos 200-300.
+- Los modales son `<dialog>` y quedan siempre encima. `z-index` en uso: menús flotantes 150-160, menú contextual 220, avisos 200-300.
 - Un selector puede repetirse más abajo: hay ajustes de `.editor-paper` por ancho de ventana (1680, 2200 y 2800 px). Busca todas las apariciones antes de cambiarlo.
 - La ventana mínima es de 900×600.
 - Transiciones con `--ease-fluid`. `prefers-reduced-motion` ya está cubierto de forma global.
@@ -52,6 +55,6 @@ Revisa antes si está ocupado en `main.ts` (globales), `handleKeyDown` de `notes
 
 ## Texto y accesibilidad
 
-Español neutro con tuteo ("Selecciona una nota"), mayúscula solo inicial y nombres ya usados: Notas, Agenda, Recordatorio, Papelera, Estilo Completo, Estilo Básico. Botones de solo icono con `title` y `aria-label`; modales con `role="dialog"` y `aria-modal="true"`.
+Español neutro con tuteo ("Selecciona una nota"), mayúscula solo inicial y nombres ya usados: Notas, Agenda, Recordatorio, Papelera, Estilo Completo, Estilo Básico. Botones de solo icono con `title` y `aria-label`; modales con un título o `label` en `openModal`. Los controles miden al menos 24×24 px.
 
 Al terminar, sigue la skill `minerva-verificar`.

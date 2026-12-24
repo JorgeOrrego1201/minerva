@@ -31,11 +31,21 @@ minerva/
 ├── vite.config.ts                   # Configuración Vite (puerto 1420)
 ├── src/                             # Frontend TypeScript (sin React/Vue)
 │   ├── main.ts                      # Shell, rail lateral, temas, atajos globales y preferencias
-│   ├── styles.css                   # Diseño minimalista, animaciones, tema claro/oscuro y print
+│   ├── styles.css                   # Importa src/styles/ en orden
+│   ├── styles/                      # Estilos por área (base, shell, editor, calendar, dialogs...)
+│   ├── testSetup.ts                 # Preparación de Vitest (<dialog> en jsdom)
 │   ├── types.ts                     # Tipos compartidos (camelCase, espejo de Rust)
 │   ├── api.ts                       # Bridge tipado sobre invoke(), listen() y plugin-dialog
 │   ├── editor/
-│   │   ├── notesView.ts             # Notas, carpetas (D&D + menú contextual), papelera, exportación y TipTap
+│   │   ├── notesView.ts             # Vista de notas: crea TipTap y conecta los controladores
+│   │   ├── notesShell.ts            # HTML de la vista de notas
+│   │   ├── noteSession.ts           # Nota abierta: autoguardado, salida, contraseñas y versiones
+│   │   ├── notesList.ts             # Lista, búsqueda, etiquetas, filtros y papelera
+│   │   ├── folderList.ts            # Carpetas de la barra lateral
+│   │   ├── toolbar.ts               # Barra de formato, brocha y barra de enlace
+│   │   ├── popovers.ts              # Menús desplegables: uno abierto a la vez
+│   │   ├── findBar.ts               # Buscar y reemplazar en la nota
+│   │   ├── overflowBar.ts           # Pasa a un menú los botones que no caben
 │   │   ├── noteSaveQueue.ts         # Cola de autoguardado: un guardado a la vez y sin perder ediciones
 │   │   ├── fontSizeExtension.ts     # Extensión TipTap para tamaño de fuente en textStyle
 │   │   ├── lineHeightExtension.ts   # Extensión TipTap para interlineado en párrafo/títulos
@@ -65,6 +75,9 @@ minerva/
 │       ├── commandPalette.ts        # Paleta rápida global (Ctrl+K) con iconografía SVG
 │       ├── date.ts                  # Fechas locales, formato ES y proyección de recurrencias
 │       ├── recurrence.fixtures.json # Casos de recurrencia que comprueban Rust y TypeScript
+│       ├── noteSummary.ts           # Resumen de una nota para las listas y sus #etiquetas
+│       ├── tags.fixtures.json       # Casos de etiquetas que comprueban Rust y TypeScript
+│       ├── modal.ts                 # Base de los modales: <dialog>, foco, Escape y anidados
 │       ├── dialogs.ts               # Modales propios, toasts con Deshacer/errores y guía F1
 │       ├── icons.ts                 # Iconografía vectorial SVG minimalista
 │       └── sound.ts                 # Tono de alerta con Web Audio API
@@ -87,6 +100,7 @@ minerva/
         ├── tray.rs                  # Icono y menú de la bandeja del sistema
         └── db/
             ├── recurrence.rs        # Cálculo de ocurrencias de una serie
+            ├── tags.rs              # #etiquetas del texto de una nota
             ├── models.rs            # Structs Serialize/Deserialize (#[serde(rename_all = "camelCase")])
             └── mod.rs               # SQLite, WAL, migraciones, FTS5, snapshots, plantillas, backups y tests
 ```
@@ -142,7 +156,7 @@ npm run tauri -- build --bundles nsis
    - `tauri-plugin-single-instance` debe registrarse **primero** en `tauri::Builder::default()`, seguido de `tauri-plugin-autostart`, `tauri-plugin-notification` y `tauri-plugin-dialog`.
    - Antes de recompilar `minerva.exe`, cerrar cualquier instancia en ejecución desde la bandeja (*clic derecho → Salir*) para evitar errores `LNK1104`.
 6. **Sin `window.prompt` / `window.confirm` / `window.alert`:**
-   - Usar siempre `src/utils/dialogs.ts` y la iconografía SVG de `src/utils/icons.ts` para mantener el estilo minimalista en modo claro y oscuro.
+   - Usar siempre `src/utils/dialogs.ts` (modales nuevos con `src/utils/modal.ts`) y la iconografía SVG de `src/utils/icons.ts` para mantener el estilo minimalista en modo claro y oscuro.
 7. **Exportación directa a PDF en Windows:**
    - `export::export_pdf_direct` usa `ICoreWebView2_7::PrintToPdf` desde una ventana WebView2 oculta temporal (`webview2-com` 0.39 + `windows-core` 0.62, alineados con `wry`).
 8. **Notas cifradas:**
@@ -152,7 +166,7 @@ npm run tauri -- build --bundles nsis
    - El HTML los referencia como `http://minerva-asset.localhost/<sha256>`. `cleanup_orphan_attachments` borra los que no tienen fila en `note_attachments` ni aparecen en una plantilla.
    - Todo método nuevo que escriba el `content_html` de una nota debe llamar a `link_html_attachments_locked`, o sus imágenes pueden perderse al purgar otra nota.
 10. **HTML de notas fuera de TipTap:**
-   - La CSP está desactivada, así que un script en la UI tendría acceso a los comandos nativos. Pasar siempre por `sanitizeNoteHtml` el HTML importado y cualquier `contentHtml` que se asigne con `innerHTML`.
+   - La CSP bloquea los scripts insertados, pero es la segunda barrera. Pasar siempre por `sanitizeNoteHtml` el HTML importado y cualquier `contentHtml` que se asigne con `innerHTML`.
 11. **Nodos nuevos del editor:**
    - Añadirlos en los dos parsers de `export.rs` (`parse_pm_*` y `doc_from_html`); si falta uno en línea, su texto desaparece del archivo exportado.
 12. **Carpetas:** máximo 3 niveles; el backend valida profundidad y ciclos.
