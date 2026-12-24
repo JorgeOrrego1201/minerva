@@ -43,7 +43,7 @@ export const CalendarTaskItem = TaskItem.extend<CalendarTaskItemOptions>({
       scheduleBtn.className = "task-schedule-btn";
       scheduleBtn.contentEditable = "false";
       scheduleBtn.title = "Agendar esta tarea como recordatorio en el calendario";
-      scheduleBtn.innerHTML = icons.calendarPlus(13);
+      scheduleBtn.innerHTML = icons.calendarPlus(15);
 
       let currentNode = node;
 

@@ -4,6 +4,7 @@ import { applyTextCaseToSelection } from "./editorHelpers";
 
 export interface BubbleMenuHooks {
   onOpenLink: () => void;
+  onAddComment?: () => void;
 }
 
 export class EditorBubbleMenu {
@@ -22,15 +23,16 @@ export class EditorBubbleMenu {
     this.el = document.createElement("div");
     this.el.className = "editor-bubble-menu hidden";
     this.el.innerHTML = `
-      <button type="button" class="bm-btn" data-bm="bold" title="Negrita (Ctrl+B)">${icons.bold(13)}</button>
-      <button type="button" class="bm-btn" data-bm="italic" title="Cursiva (Ctrl+I)">${icons.italic(13)}</button>
-      <button type="button" class="bm-btn" data-bm="underline" title="Subrayado (Ctrl+U)">${icons.underline(13)}</button>
-      <button type="button" class="bm-btn" data-bm="strike" title="Tachado">${icons.strike(13)}</button>
+      <button type="button" class="bm-btn" data-bm="bold" title="Negrita (Ctrl+B)">${icons.bold(15)}</button>
+      <button type="button" class="bm-btn" data-bm="italic" title="Cursiva (Ctrl+I)">${icons.italic(15)}</button>
+      <button type="button" class="bm-btn" data-bm="underline" title="Subrayado (Ctrl+U)">${icons.underline(15)}</button>
+      <button type="button" class="bm-btn" data-bm="strike" title="Tachado">${icons.strike(15)}</button>
       <span class="bm-sep"></span>
-      <button type="button" class="bm-btn" data-bm="highlight" title="Resaltar">${icons.highlighter(13)}</button>
-      <button type="button" class="bm-btn" data-bm="code" title="Código en línea">${icons.code(13)}</button>
-      <button type="button" class="bm-btn" data-bm="link" title="Enlace">${icons.link(13)}</button>
-      <button type="button" class="bm-btn" data-bm="blockquote" title="Cita">${icons.quote(13)}</button>
+      <button type="button" class="bm-btn" data-bm="highlight" title="Resaltar">${icons.highlighter(15)}</button>
+      <button type="button" class="bm-btn" data-bm="code" title="Código en línea">${icons.code(15)}</button>
+      <button type="button" class="bm-btn" data-bm="link" title="Enlace">${icons.link(15)}</button>
+      <button type="button" class="bm-btn" data-bm="comment" title="Añadir comentario marginal">${icons.messageSquare(15)}</button>
+      <button type="button" class="bm-btn" data-bm="blockquote" title="Cita">${icons.quote(15)}</button>
       <span class="bm-sep"></span>
       <button type="button" class="bm-btn" data-bm="upper" title="MAYÚSCULAS">AA</button>
       <button type="button" class="bm-btn" data-bm="lower" title="minúsculas">aa</button>
@@ -105,6 +107,10 @@ export class EditorBubbleMenu {
         case "link":
           this.hide();
           this.hooks.onOpenLink();
+          return;
+        case "comment":
+          this.hide();
+          this.hooks.onAddComment?.();
           return;
         case "blockquote":
           chain.toggleBlockquote().run();

@@ -22,6 +22,31 @@ const CODE_LANGUAGES: Array<{ value: string; label: string }> = [
 ];
 
 export const CodeBlockWithLanguage = CodeBlockLowlight.extend({
+  addKeyboardShortcuts() {
+    return {
+      ...this.parent?.(),
+      Tab: () => {
+        if (!this.editor.isActive("codeBlock")) return false;
+        return this.editor.commands.insertContent("  ");
+      },
+      "Shift-Tab": () => {
+        if (!this.editor.isActive("codeBlock")) return false;
+        const { state } = this.editor;
+        const { from } = state.selection;
+        const textBefore = state.doc.textBetween(Math.max(1, from - 2), from);
+        if (textBefore === "  ") {
+          this.editor.commands.deleteRange({ from: from - 2, to: from });
+          return true;
+        }
+        if (textBefore.endsWith(" ") || textBefore.endsWith("\t")) {
+          this.editor.commands.deleteRange({ from: from - 1, to: from });
+          return true;
+        }
+        return true;
+      },
+    };
+  },
+
   addNodeView() {
     return ({ node, editor, getPos }) => {
       const wrapper = document.createElement("div");
@@ -38,23 +63,47 @@ export const CodeBlockWithLanguage = CodeBlockLowlight.extend({
         (l) => `<option value="${l.value}">${l.label}</option>`
       ).join("");
 
+      const actionsRight = document.createElement("div");
+      actionsRight.className = "code-block-header-actions";
+
+      const wrapBtn = document.createElement("button");
+      wrapBtn.type = "button";
+      wrapBtn.className = "code-copy-btn";
+      wrapBtn.title = "Alternar ajuste de línea (Word Wrap)";
+      wrapBtn.innerHTML = `${icons.wrapText(12)} <span>Ajustar</span>`;
+
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "code-copy-btn";
       copyBtn.title = "Copiar código";
       copyBtn.innerHTML = `${icons.copy(12)} <span>Copiar</span>`;
 
+      actionsRight.appendChild(wrapBtn);
+      actionsRight.appendChild(copyBtn);
+
       header.appendChild(select);
-      header.appendChild(copyBtn);
+      header.appendChild(actionsRight);
+
+      const body = document.createElement("div");
+      body.className = "code-block-body";
+
+      const gutter = document.createElement("div");
+      gutter.className = "code-block-gutter";
+      gutter.contentEditable = "false";
+      gutter.setAttribute("aria-hidden", "true");
 
       const pre = document.createElement("pre");
       const code = document.createElement("code");
       pre.appendChild(code);
 
+      body.appendChild(gutter);
+      body.appendChild(pre);
+
       wrapper.appendChild(header);
-      wrapper.appendChild(pre);
+      wrapper.appendChild(body);
 
       let currentNode = node;
+      let wrapped = false;
 
       const sync = (n: typeof node) => {
         currentNode = n;
@@ -68,6 +117,13 @@ export const CodeBlockWithLanguage = CodeBlockLowlight.extend({
         select.value = lang;
         select.disabled = !editor.isEditable;
         code.className = lang ? `language-${lang}` : "";
+
+        const lineCount = Math.max(1, n.textContent.split("\n").length);
+        let nums = "";
+        for (let i = 1; i <= lineCount; i++) {
+          nums += `<div>${i}</div>`;
+        }
+        gutter.innerHTML = nums;
       };
 
       sync(node);
@@ -82,6 +138,17 @@ export const CodeBlockWithLanguage = CodeBlockLowlight.extend({
             language: select.value,
           })
         );
+      });
+
+      wrapBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      wrapBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        wrapped = !wrapped;
+        wrapper.classList.toggle("is-wrapped", wrapped);
+        wrapBtn.classList.toggle("active", wrapped);
       });
 
       copyBtn.addEventListener("mousedown", (e) => {

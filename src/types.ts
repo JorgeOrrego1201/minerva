@@ -3,8 +3,12 @@ export interface Folder {
   name: string;
   color: string;
   sortOrder: number;
+  parentId: string | null;
   createdAt: string;
 }
+
+export type NoteEditorMode = "rich" | "plain";
+export type DefaultNewNoteMode = "ask" | "rich" | "plain";
 
 export interface Note {
   id: string;
@@ -13,6 +17,10 @@ export interface Note {
   contentHtml: string;
   contentPlain: string;
   isPinned: boolean;
+  editorMode: NoteEditorMode;
+  plainLanguage: string;
+  isLocked: boolean;
+  isEncrypted: boolean;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -23,6 +31,8 @@ export interface CreateNoteInput {
   title?: string;
   contentHtml?: string;
   contentPlain?: string;
+  editorMode?: NoteEditorMode;
+  plainLanguage?: string;
 }
 
 export interface UpdateNoteInput {
@@ -32,6 +42,9 @@ export interface UpdateNoteInput {
   contentHtml: string;
   contentPlain: string;
   isPinned: boolean;
+  editorMode?: NoteEditorMode;
+  plainLanguage?: string;
+  isLocked?: boolean;
 }
 
 export type RecurrenceRule = "NONE" | "DAILY" | "WEEKLY" | "MONTHLY";
@@ -97,6 +110,7 @@ export interface AppSettings {
   spellcheckEnabled: boolean;
   editorZoom: number;
   editorWidthMode: "standard" | "full";
+  defaultNewNoteMode: DefaultNewNoteMode;
 }
 
 export interface NoteSnapshot {
@@ -125,6 +139,60 @@ export interface CreateTemplateInput {
   description?: string;
   category?: string;
   contentHtml: string;
+}
+
+export interface NoteComment {
+  id: string;
+  noteId: string;
+  anchorId: string;
+  quote: string;
+  body: string;
+  resolved: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCommentInput {
+  noteId: string;
+  anchorId: string;
+  quote: string;
+  body: string;
+}
+
+export interface GlobalSearchHit {
+  noteId: string;
+  title: string;
+  folderId: string | null;
+  editorMode: NoteEditorMode;
+  plainLanguage: string;
+  snippet: string;
+  updatedAt: string;
+}
+
+export interface AttachmentInfo {
+  hashSha256: string;
+  mimeType: string;
+  originalName: string;
+  sizeBytes: number;
+  assetUrl: string;
+  createdAt: string;
+}
+
+export interface DecryptedNoteContent {
+  html: string;
+  plain: string;
+}
+
+export interface UpdateEncryptedNoteInput {
+  id: string;
+  password: string;
+  folderId: string | null;
+  title: string;
+  contentHtml: string;
+  contentPlain: string;
+  isPinned: boolean;
+  editorMode?: NoteEditorMode;
+  plainLanguage?: string;
 }
 
 export type ExportFormat = "txt" | "md" | "html" | "docx" | "odt" | "pdf";

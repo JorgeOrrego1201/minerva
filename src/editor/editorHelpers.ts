@@ -213,3 +213,312 @@ export function extractTagsFromText(text: string): string[] {
   }
   return Array.from(found);
 }
+
+// ==================== RICH EDITOR BLOCK / LINE OPERATIONS ====================
+
+function findMovableBlockContext(editor: Editor): {
+  parentPos: number;
+  parentNode: import("@tiptap/pm/model").Node;
+  childIndex: number;
+  blockPos: number;
+  blockNode: import("@tiptap/pm/model").Node;
+} | null {
+  const { $from } = editor.state.selection;
+  // Prefer moving listItem/taskItem inside its immediate list container
+  for (let depth = $from.depth; depth >= 1; depth--) {
+    const node = $from.node(depth);
+    if (node.type.name === "listItem" || node.type.name === "taskItem") {
+      const parentDepth = depth - 1;
+      const parentNode = $from.node(parentDepth);
+      const parentPos = parentDepth === 0 ? 0 : $from.before(parentDepth);
+      const childIndex = $from.index(parentDepth);
+      const blockPos = $from.before(depth);
+      return { parentPos, parentNode, childIndex, blockPos, blockNode: node };
+    }
+  }
+  // Otherwise move top-level block inside doc
+  if ($from.depth >= 1) {
+    const parentNode = editor.state.doc;
+    const childIndex = $from.index(0);
+    const blockPos = $from.before(1);
+    const blockNode = $from.node(1);
+    return { parentPos: 0, parentNode, childIndex, blockPos, blockNode };
+  }
+  return null;
+}
+
+export function moveRichBlock(editor: Editor, direction: -1 | 1): boolean {
+  const ctx = findMovableBlockContext(editor);
+  if (!ctx) return false;
+  const { parentNode, childIndex, blockPos, blockNode } = ctx;
+  const targetIndex = childIndex + direction;
+  if (targetIndex < 0 || targetIndex >= parentNode.childCount) return false;
+
+  const { selection } = editor.state;
+  const relOffset = Math.max(1, selection.from - blockPos);
+  const tr = editor.state.tr;
+
+  if (direction === -1) {
+    const prevNode = parentNode.child(targetIndex);
+    const prevPos = blockPos - prevNode.nodeSize;
+    tr.delete(blockPos, blockPos + blockNode.nodeSize);
+    tr.insert(prevPos, blockNode);
+    const nextCursor = Math.min(prevPos + relOffset, prevPos + blockNode.nodeSize - 1);
+    tr.setSelection(
+      (selection.constructor as typeof import("@tiptap/pm/state").Selection).near(
+        tr.doc.resolve(Math.max(1, nextCursor))
+      )
+    );
+  } else {
+    const nextNode = parentNode.child(targetIndex);
+    const nextEnd = blockPos + blockNode.nodeSize + nextNode.nodeSize;
+    const insertPos = nextEnd - blockNode.nodeSize;
+    tr.delete(blockPos, blockPos + blockNode.nodeSize);
+    tr.insert(insertPos, blockNode);
+    const nextCursor = Math.min(insertPos + relOffset, insertPos + blockNode.nodeSize - 1);
+    tr.setSelection(
+      (selection.constructor as typeof import("@tiptap/pm/state").Selection).near(
+        tr.doc.resolve(Math.max(1, nextCursor))
+      )
+    );
+  }
+
+  editor.view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+export function duplicateRichBlockOrSelection(editor: Editor): boolean {
+  const { selection } = editor.state;
+  if (!selection.empty) {
+    const slice = editor.state.doc.slice(selection.from, selection.to);
+    const tr = editor.state.tr.insert(selection.to, slice.content);
+    editor.view.dispatch(tr.scrollIntoView());
+    return true;
+  }
+  const ctx = findMovableBlockContext(editor);
+  if (!ctx) return false;
+  const { blockPos, blockNode } = ctx;
+  const insertAt = blockPos + blockNode.nodeSize;
+  const tr = editor.state.tr.insert(insertAt, blockNode.copy(blockNode.content));
+  const nextPos = Math.min(insertAt + 1, tr.doc.content.size);
+  tr.setSelection(
+    (selection.constructor as typeof import("@tiptap/pm/state").Selection).near(
+      tr.doc.resolve(nextPos)
+    )
+  );
+  editor.view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+export function sortRichBlocks(
+  editor: Editor,
+  direction: "asc" | "desc"
+): { changed: boolean; reason?: string } {
+  const { $from } = editor.state.selection;
+  // 1. If inside a list (bullet, ordered, task), sort the list's items
+  for (let depth = $from.depth; depth >= 1; depth--) {
+    const node = $from.node(depth);
+    if (
+      node.type.name === "bulletList" ||
+      node.type.name === "orderedList" ||
+      node.type.name === "taskList"
+    ) {
+      if (node.childCount < 2) return { changed: false, reason: "Se necesitan al menos 2 elementos para ordenar" };
+      const items: import("@tiptap/pm/model").Node[] = [];
+      node.forEach((child) => items.push(child));
+      const sorted = [...items].sort((a, b) =>
+        direction === "asc"
+          ? a.textContent.localeCompare(b.textContent, "es", { sensitivity: "base", numeric: true })
+          : b.textContent.localeCompare(a.textContent, "es", { sensitivity: "base", numeric: true })
+      );
+      const listPos = $from.before(depth);
+      const newList = node.copy(
+        (node.content.constructor as typeof import("@tiptap/pm/model").Fragment).fromArray(sorted)
+      );
+      const tr = editor.state.tr.replaceWith(listPos, listPos + node.nodeSize, newList);
+      editor.view.dispatch(tr);
+      return { changed: true };
+    }
+  }
+
+  // 2. Otherwise sort selected top-level blocks (if multi-block selection)
+  const { from, to } = editor.state.selection;
+  const selectedIndices: number[] = [];
+  let offset = 0;
+  for (let i = 0; i < editor.state.doc.childCount; i++) {
+    const child = editor.state.doc.child(i);
+    const start = offset;
+    const end = offset + child.nodeSize;
+    offset = end;
+    if (end > from && start < to) {
+      selectedIndices.push(i);
+    }
+  }
+  if (selectedIndices.length < 2) {
+    return {
+      changed: false,
+      reason: "Coloca el cursor en una lista o selecciona 2 o más párrafos para ordenar",
+    };
+  }
+  const firstIdx = selectedIndices[0];
+  const lastIdx = selectedIndices[selectedIndices.length - 1];
+  let rangeStart = 0;
+  for (let i = 0; i < firstIdx; i++) rangeStart += editor.state.doc.child(i).nodeSize;
+  let rangeEnd = rangeStart;
+  const blocks: import("@tiptap/pm/model").Node[] = [];
+  for (let i = firstIdx; i <= lastIdx; i++) {
+    const c = editor.state.doc.child(i);
+    blocks.push(c);
+    rangeEnd += c.nodeSize;
+  }
+  const sorted = [...blocks].sort((a, b) =>
+    direction === "asc"
+      ? a.textContent.localeCompare(b.textContent, "es", { sensitivity: "base", numeric: true })
+      : b.textContent.localeCompare(a.textContent, "es", { sensitivity: "base", numeric: true })
+  );
+  const tr = editor.state.tr.replaceWith(rangeStart, rangeEnd, sorted);
+  editor.view.dispatch(tr);
+  return { changed: true };
+}
+
+export function dedupeRichBlocks(editor: Editor): { removedCount: number } {
+  const { $from } = editor.state.selection;
+  // If inside a list, deduplicate items in that list
+  for (let depth = $from.depth; depth >= 1; depth--) {
+    const node = $from.node(depth);
+    if (
+      node.type.name === "bulletList" ||
+      node.type.name === "orderedList" ||
+      node.type.name === "taskList"
+    ) {
+      const seen = new Set<string>();
+      const kept: import("@tiptap/pm/model").Node[] = [];
+      let removedCount = 0;
+      node.forEach((child) => {
+        const key = child.textContent.trim();
+        if (key && seen.has(key)) {
+          removedCount += 1;
+        } else {
+          if (key) seen.add(key);
+          kept.push(child);
+        }
+      });
+      if (removedCount === 0) return { removedCount: 0 };
+      const listPos = $from.before(depth);
+      const newList = node.copy(
+        (node.content.constructor as typeof import("@tiptap/pm/model").Fragment).fromArray(kept)
+      );
+      editor.view.dispatch(editor.state.tr.replaceWith(listPos, listPos + node.nodeSize, newList));
+      return { removedCount };
+    }
+  }
+
+  // Otherwise deduplicate consecutive or repeated top-level paragraphs in document
+  const seen = new Set<string>();
+  const kept: import("@tiptap/pm/model").Node[] = [];
+  let removedCount = 0;
+  editor.state.doc.forEach((child) => {
+    if (child.type.name === "paragraph") {
+      const key = child.textContent.trim();
+      if (key && seen.has(key)) {
+        removedCount += 1;
+        return;
+      }
+      if (key) seen.add(key);
+    }
+    kept.push(child);
+  });
+  if (removedCount === 0) return { removedCount: 0 };
+  editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, kept));
+  return { removedCount };
+}
+
+export function cleanRichWhitespace(editor: Editor): boolean {
+  const kept: import("@tiptap/pm/model").Node[] = [];
+  let prevEmptyPara = false;
+  let changed = false;
+
+  editor.state.doc.forEach((child) => {
+    const isEmptyPara = child.type.name === "paragraph" && child.textContent.trim() === "" && child.childCount === 0;
+    if (isEmptyPara && prevEmptyPara) {
+      changed = true;
+      return;
+    }
+    prevEmptyPara = isEmptyPara;
+    kept.push(child);
+  });
+
+  if (changed && kept.length > 0) {
+    editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, kept));
+  }
+  return changed;
+}
+
+// ==================== CHECKLIST PROGRESS & MANAGEMENT ====================
+
+export function getChecklistProgress(editor: Editor): { total: number; done: number } {
+  let total = 0;
+  let done = 0;
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "taskItem") {
+      total += 1;
+      if (node.attrs.checked) done += 1;
+    }
+  });
+  return { total, done };
+}
+
+export function manageChecklistItems(
+  editor: Editor,
+  mode: "moveBottom" | "removeCompleted"
+): number {
+  const { tr, doc } = editor.state;
+  const targets: Array<{ pos: number; node: import("@tiptap/pm/model").Node }> = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "taskList") {
+      targets.push({ pos, node });
+      return false;
+    }
+    return true;
+  });
+
+  let affected = 0;
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const { pos, node } = targets[i];
+    const pending: import("@tiptap/pm/model").Node[] = [];
+    const completed: import("@tiptap/pm/model").Node[] = [];
+    node.forEach((child) => {
+      if (child.attrs.checked) completed.push(child);
+      else pending.push(child);
+    });
+    if (completed.length === 0) continue;
+
+    if (mode === "moveBottom") {
+      const next = [...pending, ...completed];
+      const origOrder: import("@tiptap/pm/model").Node[] = [];
+      for (let k = 0; k < node.childCount; k++) origOrder.push(node.child(k));
+      const same = next.every((n, idx) => n === origOrder[idx]);
+      if (same) continue;
+      affected += completed.length;
+      const newList = node.copy(
+        (node.content.constructor as typeof import("@tiptap/pm/model").Fragment).fromArray(next)
+      );
+      tr.replaceWith(pos, pos + node.nodeSize, newList);
+    } else {
+      affected += completed.length;
+      if (pending.length === 0) {
+        tr.delete(pos, pos + node.nodeSize);
+      } else {
+        const newList = node.copy(
+          (node.content.constructor as typeof import("@tiptap/pm/model").Fragment).fromArray(pending)
+        );
+        tr.replaceWith(pos, pos + node.nodeSize, newList);
+      }
+    }
+  }
+
+  if (affected > 0) {
+    editor.view.dispatch(tr);
+  }
+  return affected;
+}

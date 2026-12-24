@@ -70,7 +70,7 @@ export const InteractiveImage = Image.extend({
         <button type="button" class="img-tb-btn" data-img-size="reset" title="Tamaño automático">Auto</button>
         <button type="button" class="img-tb-btn" data-img-caption title="Añadir / editar pie de imagen">Pie</button>
         <span class="img-tb-sep"></span>
-        <button type="button" class="img-tb-btn img-tb-danger" data-img-delete title="Eliminar imagen">${icons.trash(12)}</button>
+        <button type="button" class="img-tb-btn img-tb-danger" data-img-delete title="Eliminar imagen">${icons.trash(14)}</button>
       `;
 
       const handle = document.createElement("div");

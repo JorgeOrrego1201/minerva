@@ -1,6 +1,6 @@
 import type { Editor } from "@tiptap/core";
-import type { Note } from "../types";
-import { escapeHtml, formatFullDateEs } from "../utils/date";
+import type { Note, ReminderEvent } from "../types";
+import { escapeHtml, formatFullDateEs, formatTimeHM, parseLocalIso } from "../utils/date";
 import { icons } from "../utils/icons";
 
 export interface SlashItem {
@@ -15,11 +15,13 @@ export interface SlashItem {
 export interface EditorPopupMenuHooks {
   getNotes: () => Note[];
   getTags: () => string[];
+  getEvents?: () => ReminderEvent[];
   onTriggerImageUpload: () => void;
   onCreateOrOpenLinkedNote: (title: string) => void;
+  onOpenSymbolsPicker?: () => void;
 }
 
-type PopupMode = "slash" | "wikilink" | "tag" | null;
+type PopupMode = "slash" | "wikilink" | "tag" | "chip" | null;
 
 export class EditorTriggerMenus {
   private editor: Editor;
@@ -155,6 +157,19 @@ export class EditorTriggerMenus {
       }
     }
 
+    // 4. Smart Chips @fecha / @evento
+    const chipMatch = textBefore.match(/(?:^|\s)@([\p{L}\p{N}_-]{0,32})$/u);
+    if (chipMatch) {
+      this.mode = "chip";
+      this.query = chipMatch[1].toLocaleLowerCase("es-ES");
+      this.triggerFrom = selection.from - (chipMatch[1].length + 1);
+      this.buildChipItems();
+      if (this.currentItems.length > 0) {
+        this.positionAndShow();
+        return;
+      }
+    }
+
     this.hide();
   }
 
@@ -265,6 +280,46 @@ export class EditorTriggerMenus {
         run: (ed) => ed.chain().focus().insertContent(formatFullDateEs(new Date())).run(),
       },
       {
+        id: "callout",
+        label: "Bloque de aviso (Callout)",
+        description: "Caja destacada de información, consejo o advertencia",
+        icon: icons.info(14),
+        keywords: "aviso callout alerta info nota consejo advertencia",
+        run: (ed) => ed.chain().focus().setCallout("info").run(),
+      },
+      {
+        id: "toggle",
+        label: "Sección desplegable (Toggle)",
+        description: "Bloque plegable para organizar contenido extenso",
+        icon: icons.chevronRightSm(14),
+        keywords: "desplegable toggle plegable colapsar acordeon seccion",
+        run: (ed) => ed.chain().focus().insertToggleBlock("Sección desplegable").run(),
+      },
+      {
+        id: "toc",
+        label: "Tabla de contenidos (TOC)",
+        description: "Índice automático clicable de encabezados",
+        icon: icons.outline(14),
+        keywords: "indice toc tabla contenidos sumario",
+        run: (ed) => ed.chain().focus().insertTocBlock().run(),
+      },
+      {
+        id: "pagebreak",
+        label: "Salto de página",
+        description: "Inicia una página nueva al exportar a PDF o Word",
+        icon: icons.pageBreak(14),
+        keywords: "salto pagina corte page break pdf word",
+        run: (ed) => ed.chain().focus().insertPageBreak().run(),
+      },
+      {
+        id: "symbol",
+        label: "Símbolo especial",
+        description: "Insertar €, ±, →, ©, °, flechas o letras griegas",
+        icon: "Ω",
+        keywords: "simbolo caracter especial flecha euro grado griego",
+        run: () => this.hooks.onOpenSymbolsPicker?.(),
+      },
+      {
         id: "notelink",
         label: "Enlace a otra nota",
         description: "Inserta [[ para vincular notas",
@@ -356,6 +411,75 @@ export class EditorTriggerMenus {
     if (this.selectedIdx >= this.currentItems.length) this.selectedIdx = 0;
   }
 
+  private buildChipItems(): void {
+    const today = new Date();
+    const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    const nextWeek = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
+
+    const datePresets = [
+      { key: "hoy", label: `Hoy · ${formatFullDateEs(today)}`, sub: "Chip de fecha actual" },
+      { key: "manana mañana", label: `Mañana · ${formatFullDateEs(tomorrow)}`, sub: "Chip de fecha (mañana)" },
+      { key: "semana proxima próxima", label: formatFullDateEs(nextWeek), sub: "Chip de fecha (+7 días)" },
+    ];
+
+    const items: Array<{ label: string; sub: string; icon: string; run: () => void }> = [];
+
+    for (const dp of datePresets) {
+      if (!this.query || `${dp.key} ${dp.label}`.toLocaleLowerCase("es-ES").includes(this.query)) {
+        items.push({
+          label: dp.label,
+          sub: dp.sub,
+          icon: icons.calendar(13),
+          run: () => {
+            this.deleteTriggerRange();
+            this.editor
+              .chain()
+              .focus()
+              .insertSmartChip({ chipType: "date", label: dp.label, meta: dp.sub })
+              .run();
+          },
+        });
+      }
+    }
+
+    const events = (this.hooks.getEvents?.() ?? [])
+      .filter((ev) =>
+        this.query
+          ? `${ev.title} ${ev.category}`.toLocaleLowerCase("es-ES").includes(this.query)
+          : true
+      )
+      .slice(0, 6);
+
+    for (const ev of events) {
+      const dt = parseLocalIso(ev.startAt);
+      const timeMeta = ev.allDay
+        ? `${formatFullDateEs(dt)} · Todo el día`
+        : `${formatFullDateEs(dt)} · ${formatTimeHM(ev.startAt)}`;
+      const statusBadge = ev.status === "COMPLETED" ? "✓ " : "";
+      items.push({
+        label: `${statusBadge}${ev.title}`,
+        sub: `Recordatorio · ${timeMeta}`,
+        icon: icons.bell(13),
+        run: () => {
+          this.deleteTriggerRange();
+          this.editor
+            .chain()
+            .focus()
+            .insertSmartChip({
+              chipType: "event",
+              label: `${statusBadge}${ev.title}`,
+              refId: ev.id,
+              meta: timeMeta,
+            })
+            .run();
+        },
+      });
+    }
+
+    this.currentItems = items.slice(0, 9);
+    if (this.selectedIdx >= this.currentItems.length) this.selectedIdx = 0;
+  }
+
   private positionAndShow(): void {
     if (this.currentItems.length === 0) {
       this.hide();
@@ -381,7 +505,9 @@ export class EditorTriggerMenus {
         ? "Insertar bloque"
         : this.mode === "wikilink"
           ? "Enlazar nota ([[Nota]])"
-          : "Etiquetas (#tag)";
+          : this.mode === "chip"
+            ? "Smart Chips (@fecha / @evento)"
+            : "Etiquetas (#tag)";
 
     this.el.innerHTML = `
       <div class="trigger-menu-head">${header}</div>

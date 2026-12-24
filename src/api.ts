@@ -3,19 +3,25 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
+  AttachmentInfo,
   BackupSnapshot,
+  CreateCommentInput,
   CreateEventInput,
   CreateNoteInput,
   CreateTemplateInput,
   DataInfo,
+  DecryptedNoteContent,
   ExportFormat,
   ExportResult,
   Folder,
+  GlobalSearchHit,
   ImportedDocument,
   Note,
+  NoteComment,
   NoteSnapshot,
   NoteTemplate,
   ReminderEvent,
+  UpdateEncryptedNoteInput,
   UpdateEventInput,
   UpdateNoteInput,
 } from "./types";
@@ -25,6 +31,7 @@ const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
 const mockStore = {
   folders: [] as Folder[],
   notes: [] as Note[],
+  comments: [] as NoteComment[],
   events: [] as ReminderEvent[],
   snapshots: [] as NoteSnapshot[],
   templates: [
@@ -46,6 +53,7 @@ const mockStore = {
     spellcheckEnabled: true,
     editorZoom: 100,
     editorWidthMode: "standard",
+    defaultNewNoteMode: "ask",
   } as AppSettings,
 };
 
@@ -55,30 +63,41 @@ export const api = {
     return invoke<Folder[]>("list_folders");
   },
 
-  async createFolder(name: string, color: string): Promise<Folder> {
+  async createFolder(
+    name: string,
+    color: string,
+    parentId?: string | null
+  ): Promise<Folder> {
     if (!isTauri()) {
       const f: Folder = {
         id: crypto.randomUUID(),
         name,
         color,
         sortOrder: mockStore.folders.length,
+        parentId: parentId ?? null,
         createdAt: new Date().toISOString().slice(0, 19),
       };
       mockStore.folders.push(f);
       return f;
     }
-    return invoke<Folder>("create_folder", { name, color });
+    return invoke<Folder>("create_folder", { name, color, parentId: parentId ?? null });
   },
 
-  async updateFolder(id: string, name: string, color: string): Promise<Folder> {
+  async updateFolder(
+    id: string,
+    name: string,
+    color: string,
+    parentId?: string | null
+  ): Promise<Folder> {
     if (!isTauri()) {
       const f = mockStore.folders.find((x) => x.id === id);
       if (!f) throw new Error("Carpeta no encontrada");
       f.name = name;
       f.color = color;
+      f.parentId = parentId ?? null;
       return f;
     }
-    return invoke<Folder>("update_folder", { id, name, color });
+    return invoke<Folder>("update_folder", { id, name, color, parentId: parentId ?? null });
   },
 
   async deleteFolder(id: string): Promise<void> {
@@ -117,6 +136,10 @@ export const api = {
         contentHtml: input.contentHtml ?? "<p></p>",
         contentPlain: input.contentPlain ?? "",
         isPinned: false,
+        editorMode: input.editorMode ?? "rich",
+        plainLanguage: input.plainLanguage ?? "plaintext",
+        isLocked: false,
+        isEncrypted: false,
         deletedAt: null,
         createdAt: now,
         updatedAt: now,
@@ -147,6 +170,15 @@ export const api = {
       return n;
     }
     return invoke<Note>("toggle_pin_note", { id });
+  },
+
+  async toggleLockNote(id: string): Promise<Note> {
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === id)!;
+      n.isLocked = !n.isLocked;
+      return n;
+    }
+    return invoke<Note>("toggle_lock_note", { id });
   },
 
   async deleteNote(id: string): Promise<void> {
@@ -563,5 +595,166 @@ export const api = {
       return;
     }
     return invoke("delete_template", { id });
+  },
+
+  // ==================== GLOBAL SEARCH & COMMENTS ====================
+
+  async searchNotesGlobal(query: string): Promise<GlobalSearchHit[]> {
+    if (!isTauri()) {
+      const q = query.trim().toLowerCase();
+      if (!q) return [];
+      return mockStore.notes
+        .filter(
+          (n) =>
+            !n.deletedAt &&
+            (n.title.toLowerCase().includes(q) || n.contentPlain.toLowerCase().includes(q))
+        )
+        .map((n) => ({
+          noteId: n.id,
+          title: n.title,
+          folderId: n.folderId,
+          editorMode: n.editorMode,
+          plainLanguage: n.plainLanguage,
+          snippet: n.contentPlain.slice(0, 140),
+          updatedAt: n.updatedAt,
+        }));
+    }
+    return invoke<GlobalSearchHit[]>("search_notes_global", { query });
+  },
+
+  async listNoteComments(noteId: string): Promise<NoteComment[]> {
+    if (!isTauri()) return mockStore.comments.filter((c) => c.noteId === noteId);
+    return invoke<NoteComment[]>("list_note_comments", { noteId });
+  },
+
+  async createNoteComment(input: CreateCommentInput): Promise<NoteComment> {
+    if (!isTauri()) {
+      const now = new Date().toISOString().slice(0, 19);
+      const c: NoteComment = {
+        id: crypto.randomUUID(),
+        noteId: input.noteId,
+        anchorId: input.anchorId,
+        quote: input.quote,
+        body: input.body,
+        resolved: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      mockStore.comments.push(c);
+      return c;
+    }
+    return invoke<NoteComment>("create_note_comment", { input });
+  },
+
+  async setCommentResolved(id: string, resolved: boolean): Promise<NoteComment> {
+    if (!isTauri()) {
+      const c = mockStore.comments.find((x) => x.id === id)!;
+      c.resolved = resolved;
+      return c;
+    }
+    return invoke<NoteComment>("set_comment_resolved", { id, resolved });
+  },
+
+  async deleteNoteComment(id: string): Promise<void> {
+    if (!isTauri()) {
+      mockStore.comments = mockStore.comments.filter((c) => c.id !== id);
+      return;
+    }
+    return invoke("delete_note_comment", { id });
+  },
+
+  // ==================== ENCRYPTION & DEDUPLICATED ATTACHMENTS ====================
+
+  async encryptNote(id: string, password: string): Promise<Note> {
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === id)!;
+      n.isEncrypted = true;
+      return n;
+    }
+    return invoke<Note>("encrypt_note", { id, password });
+  },
+
+  async decryptNoteView(id: string, password: string): Promise<DecryptedNoteContent> {
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === id)!;
+      return { html: n.contentHtml, plain: n.contentPlain };
+    }
+    return invoke<DecryptedNoteContent>("decrypt_note_view", { id, password });
+  },
+
+  async updateEncryptedNote(input: UpdateEncryptedNoteInput): Promise<Note> {
+    if (!isTauri()) {
+      const idx = mockStore.notes.findIndex((n) => n.id === input.id);
+      if (idx >= 0) {
+        mockStore.notes[idx] = { ...mockStore.notes[idx], title: input.title, folderId: input.folderId };
+        return mockStore.notes[idx];
+      }
+      throw new Error("Note not found");
+    }
+    return invoke<Note>("update_encrypted_note", { input });
+  },
+
+  async removeNoteEncryption(id: string, password: string): Promise<Note> {
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === id)!;
+      n.isEncrypted = false;
+      return n;
+    }
+    return invoke<Note>("remove_note_encryption", { id, password });
+  },
+
+  async saveAttachmentBase64(params: {
+    noteId: string;
+    originalName: string;
+    mimeType: string;
+    dataBase64: string;
+  }): Promise<AttachmentInfo> {
+    if (!isTauri()) {
+      return {
+        hashSha256: crypto.randomUUID().replace(/-/g, "").padEnd(64, "0"),
+        mimeType: params.mimeType,
+        originalName: params.originalName,
+        sizeBytes: params.dataBase64.length,
+        assetUrl: params.dataBase64,
+        createdAt: new Date().toISOString().slice(0, 19),
+      };
+    }
+    return invoke<AttachmentInfo>("save_attachment_base64", params);
+  },
+
+  async pickAttachmentFilePath(): Promise<string | null> {
+    if (!isTauri()) return null;
+    const picked = await openDialog({
+      multiple: false,
+      title: "Adjuntar archivo a esta nota (máx. 25 MB)",
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  async attachFileToNote(noteId: string, filePath: string): Promise<AttachmentInfo> {
+    if (!isTauri()) {
+      throw new Error("Los archivos adjuntos requieren la aplicación de escritorio Minerva");
+    }
+    return invoke<AttachmentInfo>("attach_file_to_note", { noteId, filePath });
+  },
+
+  async listNoteAttachments(noteId: string): Promise<AttachmentInfo[]> {
+    if (!isTauri()) return [];
+    return invoke<AttachmentInfo[]>("list_note_attachments", { noteId });
+  },
+
+  async removeNoteAttachment(noteId: string, hashSha256: string): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("remove_note_attachment", { noteId, hashSha256 });
+  },
+
+  async openAttachmentInOs(hashSha256: string): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("open_attachment_in_os", { hashSha256 });
+  },
+
+  async createFullBackupZip(): Promise<string> {
+    if (!isTauri()) return "minerva-full-backup.zip";
+    return invoke<string>("create_full_backup_zip");
   },
 };
