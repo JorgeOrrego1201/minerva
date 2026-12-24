@@ -24,7 +24,7 @@ minerva/
 ├── SECURITY.md                      # Política de seguridad y reporte privado
 ├── LICENSE                          # Licencia GNU GPL-3.0
 ├── .github/workflows/ci.yml         # CI Windows (build + cargo test) y releases NSIS en tags v*
-├── docs/                            # Planes y registros de mejoras (v1.1, v1.2, v2.0, v2.1, v2.2)
+├── docs/                            # Planes y registros de mejoras (v1.1, v1.2, v2.0, v2.1, v2.2, v2.3)
 ├── .claude/skills/                  # Guías por área para agentes (backend, editor, exportación, calendario, interfaz, verificar)
 ├── index.html                       # Entrada Vite
 ├── package.json / tsconfig.json     # Scripts y dependencias frontend
@@ -138,7 +138,7 @@ npm run tauri -- build --bundles nsis
 
 # Artefactos resultantes:
 # src-tauri\target\release\minerva.exe
-# src-tauri\target\release\bundle\nsis\Minerva_2.2.0_x64-setup.exe
+# src-tauri\target\release\bundle\nsis\Minerva_2.3.0_x64-setup.exe
 ```
 
 ---

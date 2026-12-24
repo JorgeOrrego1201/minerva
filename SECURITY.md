@@ -4,9 +4,9 @@
 
 | Versión | Estado de soporte |
 | :--- | :--- |
-| `2.2.x` | Soportada activamente |
-| `2.1.x` | Solo correcciones críticas de seguridad |
-| `< 2.1` | Sin soporte |
+| `2.3.x` | Soportada activamente |
+| `2.2.x` | Solo correcciones críticas de seguridad |
+| `< 2.2` | Sin soporte |
 
 ---
 

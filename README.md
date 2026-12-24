@@ -1,4 +1,4 @@
-# Minerva — Notas Enriquecidas y Recordatorios de Escritorio (v2.2)
+# Minerva — Notas Enriquecidas y Recordatorios de Escritorio (v2.3)
 
 Aplicación de escritorio ligera y minimalista construida con **Rust + Tauri v2 + WebView2 nativo + SQLite (FTS5)** y **TipTap (ProseMirror)**, diseñada para ofrecer una experiencia completa de edición de documentos y calendario con mínimo consumo de recursos (sin Electron).
 
