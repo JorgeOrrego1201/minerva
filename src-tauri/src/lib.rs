@@ -3,6 +3,7 @@ mod crypto;
 mod db;
 mod export;
 mod import_doc;
+mod quit;
 mod scheduler;
 mod tray;
 
@@ -154,7 +155,9 @@ pub fn run() {
 
             Ok(())
         })
+        // The PDF export uses a temporary window that must close and not store its geometry
         .on_window_event(|window, event| match event {
+            _ if window.label() != "main" => {}
             WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
                 let state = window.state::<AppState>();
                 persist_window_geometry(window, &state.db);
@@ -167,14 +170,18 @@ pub fn run() {
                     .get_settings()
                     .map(|s| s.minimize_to_tray)
                     .unwrap_or(true);
+                api.prevent_close();
                 if minimize {
-                    api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    quit::request_quit(window.app_handle());
                 }
             }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            commands::finish_quit,
+            commands::cancel_quit,
             commands::list_folders,
             commands::create_folder,
             commands::update_folder,
@@ -184,6 +191,7 @@ pub fn run() {
             commands::get_note,
             commands::create_note,
             commands::update_note,
+            commands::move_note_to_folder,
             commands::toggle_pin_note,
             commands::toggle_lock_note,
             commands::delete_note,

@@ -105,7 +105,9 @@ import {
   saveTemplateDialog,
   showExportSuccessToast,
   showStatusToast,
+  unsavedNoteDialog,
 } from "../utils/dialogs";
+import { NoteSaveQueue } from "./noteSaveQueue";
 import { icons } from "../utils/icons";
 
 const lowlight = createLowlight(common);
@@ -189,6 +191,21 @@ export interface NotesViewCallbacks {
   }) => void;
 }
 
+/** Everything needed to save a note, captured before the first await. */
+interface NoteDraft {
+  id: string;
+  /** Null for notes that are not encrypted. */
+  password: string | null;
+  folderId: string | null;
+  title: string;
+  contentHtml: string;
+  contentPlain: string;
+  isPinned: boolean;
+  editorMode: NoteEditorMode;
+  plainLanguage: string;
+  isLocked: boolean;
+}
+
 export class NotesView {
   private root: HTMLElement;
   private callbacks: NotesViewCallbacks;
@@ -209,7 +226,14 @@ export class NotesView {
   private commentsCtrl!: CommentsPanelController;
   private tabsSplitCtrl!: TabsSplitController;
   private attachmentsCtrl!: NoteAttachmentsController;
-  private saveTimer: number | null = null;
+  private readonly saves = new NoteSaveQueue<NoteDraft, Note>({
+    capture: () => this.captureActiveNote(),
+    write: (draft) => this.writeNoteDraft(draft),
+    onSaved: (draft, updated, superseded) => this.onNoteSaved(draft, updated, superseded),
+    onError: (err) => this.onNoteSaveFailed(err),
+  });
+  private leavePromise: Promise<boolean> | null = null;
+  private selectSeq = 0;
   private searchTimer: number | null = null;
   private isHydrating = false;
   private isExporting = false;
@@ -362,11 +386,8 @@ export class NotesView {
 
   public async forceSaveWithSnapshot(): Promise<void> {
     if (!this.isActiveNoteEditable()) return;
-    if (this.saveTimer) {
-      window.clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    const ok = await this.saveActiveNoteNow();
+    this.saves.markDirty(true);
+    const ok = await this.saves.flush();
     if (!ok || !this.activeNote) return;
     try {
       await api.createNoteSnapshot(this.activeNote.id, "manual");
@@ -388,18 +409,61 @@ export class NotesView {
       if (!stillExists && pool.length > 0) {
         await this.selectNote(pool[0].id);
       } else if (!stillExists) {
-        this.activeNote = null;
+        this.closeActiveNote();
         this.updateEditorVisibility();
       }
     }
   }
 
-  public async flushPendingSave(): Promise<void> {
-    if (this.saveTimer && this.isActiveNoteEditable()) {
-      window.clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-      await this.saveActiveNoteNow();
+  /** Saves pending edits and waits for the write in progress. False if they could not be saved. */
+  public flushPendingSave(): Promise<boolean> {
+    return this.saves.flush();
+  }
+
+  /**
+   * Must resolve true before the open note is replaced or closed. If its edits can't be saved,
+   * the user decides whether to retry, copy the text or discard it. `onBlocked` runs before asking.
+   */
+  public confirmLeaveActiveNote(onBlocked?: () => void): Promise<boolean> {
+    if (this.leavePromise) onBlocked?.();
+    this.leavePromise ??= this.runLeaveFlow(onBlocked).finally(() => {
+      this.leavePromise = null;
+    });
+    return this.leavePromise;
+  }
+
+  private async runLeaveFlow(onBlocked?: () => void): Promise<boolean> {
+    while (!(await this.saves.flush())) {
+      onBlocked?.();
+      const choice = await unsavedNoteDialog(this.titleInputEl.value.trim() || "Sin título");
+      if (choice === "discard") {
+        this.saves.reset();
+        return true;
+      }
+      if (choice === "copy") {
+        await this.copyActiveNoteText();
+        return false;
+      }
+      if (choice !== "retry") return false;
     }
+    return true;
+  }
+
+  private async copyActiveNoteText(): Promise<void> {
+    const text = this.isActiveNotePlain()
+      ? (this.plainEditor?.getText() ?? "")
+      : (this.editor?.getText({ blockSeparator: "\n" }) ?? "");
+    try {
+      await navigator.clipboard.writeText(text);
+      showStatusToast("Texto de la nota copiado al portapapeles", "success");
+    } catch (err) {
+      showStatusToast(`No se pudo copiar el texto: ${err}`, "error");
+    }
+  }
+
+  private closeActiveNote(): void {
+    this.saves.reset();
+    this.activeNote = null;
   }
 
   public async createNewNote(
@@ -428,6 +492,7 @@ export class NotesView {
         mode = this.defaultNewNoteMode;
       }
     }
+    if (!(await this.confirmLeaveActiveNote())) return;
 
     if (this.viewingTrash) {
       this.viewingTrash = false;
@@ -518,8 +583,9 @@ export class NotesView {
       showStatusToast("Abre una nota para ver su historial de versiones", "info");
       return;
     }
-    await this.flushPendingSave();
+    if (!(await this.flushPendingSave())) return;
     await openVersionHistoryModal(this.activeNote, async (restored) => {
+      this.saves.reset();
       await this.refreshNotes();
       await this.selectNote(restored.id);
     });
@@ -530,6 +596,7 @@ export class NotesView {
       const picked = await api.pickImportDocumentPath();
       if (!picked) return;
       const imported = await api.importDocumentFile(picked);
+      if (!(await this.confirmLeaveActiveNote())) return;
       if (this.viewingTrash) {
         this.viewingTrash = false;
         this.renderFolders();
@@ -602,6 +669,7 @@ export class NotesView {
       return;
     }
 
+    if (!(await this.confirmLeaveActiveNote())) return;
     this.viewingTrash = Boolean(existing.deletedAt);
     this.selectedFolderId = null;
     this.selectedTag = null;
@@ -613,6 +681,7 @@ export class NotesView {
   }
 
   private async createNoteWithTitle(title: string): Promise<void> {
+    if (!(await this.confirmLeaveActiveNote())) return;
     this.viewingTrash = false;
     this.selectedTag = null;
     const created = await api.createNote({
@@ -1987,7 +2056,7 @@ export class NotesView {
 
     // Save retry & Format painter cancel
     this.saveRetryBtnEl.addEventListener("click", () => {
-      void this.saveActiveNoteNow();
+      void this.saves.flush();
     });
     this.root.querySelector("#btn-cancel-fp")!.addEventListener("click", () => {
       this.disarmFormatPainter();
@@ -2052,7 +2121,7 @@ export class NotesView {
 
     // Trash controls
     this.trashToggleBtnEl.addEventListener("click", async () => {
-      await this.flushPendingSave();
+      if (!(await this.confirmLeaveActiveNote())) return;
       this.viewingTrash = !this.viewingTrash;
       this.renderFolders();
       await this.refreshNotes();
@@ -2060,7 +2129,7 @@ export class NotesView {
       if (pool.length > 0) {
         await this.selectNote(pool[0].id);
       } else {
-        this.activeNote = null;
+        this.closeActiveNote();
         this.updateEditorVisibility();
       }
     });
@@ -2075,7 +2144,7 @@ export class NotesView {
       });
       if (!ok) return;
       await api.emptyTrash();
-      this.activeNote = null;
+      this.closeActiveNote();
       await this.refreshNotes();
       this.updateEditorVisibility();
       showStatusToast("Papelera vaciada", "info");
@@ -2102,7 +2171,7 @@ export class NotesView {
       });
       if (!ok) return;
       const id = this.activeNote.id;
-      this.activeNote = null;
+      this.closeActiveNote();
       await api.purgeNote(id);
       await this.refreshNotes();
       if (this.trashedNotes.length > 0) {
@@ -2120,22 +2189,23 @@ export class NotesView {
     });
 
     this.folderSelectEl.addEventListener("change", () => {
-      if (this.isHydrating || !this.isActiveNoteEditable() || !this.activeNote) return;
-      this.activeNote.folderId = this.folderSelectEl.value || null;
-      this.scheduleAutosave(true);
+      if (this.isHydrating || !this.activeNote || this.activeNote.deletedAt) return;
+      void this.moveNoteToFolder(this.activeNote.id, this.folderSelectEl.value || null);
     });
 
     this.pinBtnEl.addEventListener("click", async () => {
       if (!this.activeNote || this.activeNote.deletedAt) return;
       const updated = await api.togglePinNote(this.activeNote.id);
-      this.activeNote = updated;
-      this.pinBtnEl.classList.toggle("active", updated.isPinned);
+      if (this.activeNote?.id === updated.id) {
+        this.activeNote.isPinned = updated.isPinned;
+        this.pinBtnEl.classList.toggle("active", updated.isPinned);
+      }
       await this.refreshNotes();
     });
 
     const handleToggleLock = async () => {
       if (!this.activeNote || this.activeNote.deletedAt) return;
-      await this.flushPendingSave();
+      if (!(await this.flushPendingSave())) return;
       const updated = await api.toggleLockNote(this.activeNote.id);
       this.activeNote = updated;
       this.applyActiveNoteModeAndLock();
@@ -2803,51 +2873,48 @@ export class NotesView {
   }
 
   private async moveNoteToFolder(noteId: string, targetFolderId: string | null): Promise<void> {
-    if (this.activeNote?.id === noteId) {
-      await this.flushPendingSave();
-    }
-    const note = await api.getNote(noteId);
-    if (!note || note.deletedAt || note.folderId === targetFolderId) return;
-    const prevFolderId = note.folderId;
-    const updated = await api.updateNote({
-      id: note.id,
-      folderId: targetFolderId,
-      title: note.title,
-      contentHtml: note.contentHtml,
-      contentPlain: note.contentPlain,
-      isPinned: note.isPinned,
-    });
-    if (this.activeNote?.id === noteId) {
-      this.activeNote = updated;
-      this.folderSelectEl.value = targetFolderId ?? "";
-    }
-    await this.refreshNotes();
+    const prevFolderId = await this.applyNoteFolder(noteId, targetFolderId);
+    if (prevFolderId === undefined) return;
+    const title = this.allActiveNotesCache.find((n) => n.id === noteId)?.title || "Sin título";
     const folderName = targetFolderId
       ? this.folders.find((f) => f.id === targetFolderId)?.name ?? "la carpeta"
       : "Sin carpeta";
-    showStatusToast(`"${updated.title || "Sin título"}" movida a ${folderName}`, "success", {
+    showStatusToast(`"${title}" movida a ${folderName}`, "success", {
       actionLabel: "Deshacer",
       onAction: () => {
-        void (async () => {
-          const latest = await api.getNote(noteId);
-          if (!latest || latest.deletedAt) return;
-          const reverted = await api.updateNote({
-            id: latest.id,
-            folderId: prevFolderId,
-            title: latest.title,
-            contentHtml: latest.contentHtml,
-            contentPlain: latest.contentPlain,
-            isPinned: latest.isPinned,
-          });
-          if (this.activeNote?.id === noteId) {
-            this.activeNote = reverted;
-            this.folderSelectEl.value = prevFolderId ?? "";
-          }
-          await this.refreshNotes();
-          showStatusToast("Carpeta restaurada", "info");
-        })();
+        void this.applyNoteFolder(noteId, prevFolderId).then((undone) => {
+          if (undone !== undefined) showStatusToast("Carpeta restaurada", "info");
+        });
       },
     });
+  }
+
+  /** Changes only the folder. Returns the previous one, or undefined if nothing was moved. */
+  private async applyNoteFolder(
+    noteId: string,
+    folderId: string | null
+  ): Promise<string | null | undefined> {
+    const setOpenNoteFolder = (value: string | null) => {
+      if (this.activeNote?.id !== noteId) return;
+      this.activeNote.folderId = value;
+      this.folderSelectEl.value = value ?? "";
+    };
+    let prevFolderId: string | null | undefined;
+    try {
+      // An autosave in progress carries the old folder: let it finish before moving
+      if (this.activeNote?.id === noteId) await this.flushPendingSave();
+      const note = await api.getNote(noteId);
+      if (!note || note.deletedAt || note.folderId === folderId) return undefined;
+      prevFolderId = note.folderId;
+      setOpenNoteFolder(folderId);
+      await api.moveNoteToFolder(noteId, folderId);
+    } catch (err) {
+      if (prevFolderId !== undefined) setOpenNoteFolder(prevFolderId);
+      showStatusToast(`No se pudo mover la nota: ${err}`, "error");
+      return undefined;
+    }
+    await this.refreshNotes();
+    return prevFolderId;
   }
 
   private openNoteContextMenu(note: Note, clientX: number, clientY: number): void {
@@ -2914,7 +2981,7 @@ export class NotesView {
         if (act === "pin") {
           const updated = await api.togglePinNote(note.id);
           if (this.activeNote?.id === note.id) {
-            this.activeNote = updated;
+            this.activeNote.isPinned = updated.isPinned;
             this.pinBtnEl.classList.toggle("active", updated.isPinned);
           }
           await this.refreshNotes();
@@ -2956,8 +3023,8 @@ export class NotesView {
           });
           if (!ok) return;
           if (this.activeNote?.id === note.id) {
-            await this.flushPendingSave();
-            this.activeNote = null;
+            if (!(await this.confirmLeaveActiveNote())) return;
+            this.closeActiveNote();
           }
           await api.deleteNote(note.id);
           await this.refreshNotes();
@@ -2994,7 +3061,7 @@ export class NotesView {
             danger: true,
           });
           if (!ok) return;
-          if (this.activeNote?.id === note.id) this.activeNote = null;
+          if (this.activeNote?.id === note.id) this.closeActiveNote();
           await api.purgeNote(note.id);
           await this.refreshNotes();
           if (!this.activeNote && this.trashedNotes.length > 0) {
@@ -3082,7 +3149,7 @@ export class NotesView {
       showStatusToast("Desbloquea la nota primero para cambiar su estilo", "info");
       return;
     }
-    await this.flushPendingSave();
+    if (!(await this.flushPendingSave())) return;
 
     const currentlyPlain = this.activeNote.editorMode === "plain";
     if (currentlyPlain) {
@@ -3110,6 +3177,7 @@ export class NotesView {
         plainLanguage: this.activeNote.plainLanguage,
         isLocked: this.activeNote.isLocked,
       });
+      this.saves.reset();
       await this.refreshNotes();
       await this.selectNote(updated.id);
       showStatusToast("Nota convertida a Estilo Completo", "success");
@@ -3140,6 +3208,7 @@ export class NotesView {
         plainLanguage: "plaintext",
         isLocked: this.activeNote.isLocked,
       });
+      this.saves.reset();
       await this.refreshNotes();
       await this.selectNote(updated.id);
       showStatusToast("Nota convertida a Estilo Básico (respaldo guardado en Historial)", "success");
@@ -3147,8 +3216,7 @@ export class NotesView {
   }
 
   private async duplicateActiveNote(): Promise<void> {
-    if (!this.activeNote) return;
-    await this.flushPendingSave();
+    if (!this.activeNote || !(await this.confirmLeaveActiveNote())) return;
     const isPlain = this.activeNote.editorMode === "plain";
     const plain = isPlain
       ? (this.plainEditor?.getText() ?? this.activeNote.contentPlain)
@@ -3183,10 +3251,10 @@ export class NotesView {
       danger: true,
     });
     if (!ok) return;
-    await this.flushPendingSave();
+    if (!(await this.confirmLeaveActiveNote())) return;
     const toDelete = this.activeNote.id;
     const deletedTitle = this.activeNote.title || "Sin título";
-    this.activeNote = null;
+    this.closeActiveNote();
     await api.deleteNote(toDelete);
     await this.refreshNotes();
     if (this.notes.length > 0) {
@@ -3670,8 +3738,14 @@ export class NotesView {
   }
 
   private async lockAllEncryptedNotes(dueToTimeout: boolean): Promise<void> {
-    if (this.activeNote?.isEncrypted && this.isActiveNoteUnlocked()) {
-      await this.flushPendingSave();
+    const openId = this.activeNote?.isEncrypted ? this.activeNote.id : null;
+    const openPassword = openId ? this.unlockedPasswords.get(openId) : undefined;
+    if (openId && openPassword && !(await this.flushPendingSave())) {
+      // Locking would erase the only copy of the unsaved text: keep this note open and try later
+      this.unlockedPasswords.clear();
+      this.unlockedPasswords.set(openId, openPassword);
+      this.resetCryptoAutoLockTimer();
+      return;
     }
     this.unlockedPasswords.clear();
     if (this.activeNote?.isEncrypted) {
@@ -3689,7 +3763,7 @@ export class NotesView {
 
   private async lockEncryptedNoteNow(): Promise<void> {
     if (!this.activeNote?.isEncrypted) return;
-    await this.flushPendingSave();
+    if (!(await this.flushPendingSave())) return;
     this.unlockedPasswords.delete(this.activeNote.id);
     this.isHydrating = true;
     this.editor?.commands.setContent("<p></p>", false);
@@ -3746,12 +3820,13 @@ export class NotesView {
 
   private async handleEncryptActiveNote(): Promise<void> {
     if (!this.activeNote || this.activeNote.deletedAt || this.activeNote.isEncrypted) return;
-    await this.flushPendingSave();
+    if (!(await this.flushPendingSave())) return;
     const password = await promptEncryptPasswordDialog(this.activeNote.title || "Sin título");
     if (!password) return;
     try {
       const updated = await api.encryptNote(this.activeNote.id, password);
       this.unlockedPasswords.delete(updated.id);
+      this.saves.reset();
       this.activeNote = updated;
       await this.refreshNotes();
       await this.selectNote(updated.id);
@@ -3763,7 +3838,7 @@ export class NotesView {
 
   private async handleRemoveEncryption(): Promise<void> {
     if (!this.activeNote || !this.activeNote.isEncrypted) return;
-    await this.flushPendingSave();
+    if (!(await this.flushPendingSave())) return;
     const cached = this.unlockedPasswords.get(this.activeNote.id);
     const password =
       cached ??
@@ -3776,6 +3851,7 @@ export class NotesView {
     try {
       const updated = await api.removeNoteEncryption(this.activeNote.id, password);
       this.unlockedPasswords.delete(updated.id);
+      this.saves.reset();
       this.activeNote = updated;
       await this.refreshNotes();
       await this.selectNote(updated.id);
@@ -3795,23 +3871,21 @@ export class NotesView {
   }
 
   private async selectNote(id: string): Promise<void> {
-    await this.flushPendingSave();
-    this.disarmFormatPainter();
-    this.bubbleMenu?.hide();
-    this.triggerMenus?.hide();
-    this.closeFindBar();
+    const seq = ++this.selectSeq;
+    let note: Note;
+    let decryptedHtml: string;
+    let decryptedPlain: string;
 
-    const note = await api.getNote(id);
-    if (!note) return;
+    // Edits typed while the note loads must be saved too, and may belong to this same note
+    do {
+      if (!(await this.confirmLeaveActiveNote()) || seq !== this.selectSeq) return;
+      const loaded = await api.getNote(id);
+      if (!loaded || seq !== this.selectSeq) return;
+      note = loaded;
+      decryptedHtml = note.contentHtml || "<p></p>";
+      decryptedPlain = note.contentPlain || "";
 
-    this.activeNote = note;
-    const isPlain = note.editorMode === "plain";
-    const isEncrypted = Boolean(note.isEncrypted);
-    let decryptedHtml = note.contentHtml || "<p></p>";
-    let decryptedPlain = note.contentPlain || "";
-
-    if (isEncrypted) {
-      const pass = this.unlockedPasswords.get(note.id);
+      const pass = note.isEncrypted ? this.unlockedPasswords.get(note.id) : undefined;
       if (pass) {
         try {
           const dec = await api.decryptNoteView(note.id, pass);
@@ -3821,9 +3895,19 @@ export class NotesView {
         } catch {
           this.unlockedPasswords.delete(note.id);
         }
+        if (seq !== this.selectSeq) return;
       }
-    }
+    } while (this.saves.isDirty());
 
+    this.disarmFormatPainter();
+    this.bubbleMenu?.hide();
+    this.triggerMenus?.hide();
+    this.closeFindBar();
+
+    this.saves.reset();
+    this.activeNote = note;
+    const isPlain = note.editorMode === "plain";
+    const isEncrypted = Boolean(note.isEncrypted);
     const isEncryptedLocked = isEncrypted && !this.unlockedPasswords.has(note.id);
 
     this.isHydrating = true;
@@ -3962,77 +4046,73 @@ export class NotesView {
     this.saveStatusEl.textContent = "Guardando...";
     this.saveStatusEl.classList.remove("save-error");
     this.saveRetryBtnEl.classList.add("hidden");
-    if (this.saveTimer) window.clearTimeout(this.saveTimer);
-    if (immediate) {
-      void this.saveActiveNoteNow();
-    } else {
-      this.saveTimer = window.setTimeout(() => {
-        this.saveTimer = null;
-        void this.saveActiveNoteNow();
-      }, 450);
-    }
+    this.saves.markDirty(immediate);
   }
 
-  private async saveActiveNoteNow(): Promise<boolean> {
-    if (!this.activeNote || !this.isActiveNoteEditable()) return false;
-    const isPlain = this.activeNote.editorMode === "plain";
-    const plainLang = isPlain
-      ? (this.plainEditor?.getLanguage() || this.activeNote.plainLanguage || "plaintext")
-      : this.activeNote.plainLanguage;
-    const plain = isPlain
+  private captureActiveNote(): NoteDraft | null {
+    const note = this.activeNote;
+    if (!note || !this.isActiveNoteEditable()) return null;
+    const isPlain = note.editorMode === "plain";
+    const plainLanguage = isPlain
+      ? (this.plainEditor?.getLanguage() || note.plainLanguage || "plaintext")
+      : note.plainLanguage;
+    const contentPlain = isPlain
       ? (this.plainEditor?.getText() ?? "")
       : (this.editor?.getText({ blockSeparator: " " }).trim() ?? "");
-    const html = isPlain
-      ? plainTextToSafeHtml(plain, plainLang)
-      : (this.editor?.getHTML() ?? "<p></p>");
+    return {
+      id: note.id,
+      password: note.isEncrypted ? (this.unlockedPasswords.get(note.id) ?? null) : null,
+      folderId: note.folderId,
+      title: this.titleInputEl.value.trim() || "Sin título",
+      contentHtml: isPlain
+        ? plainTextToSafeHtml(contentPlain, plainLanguage)
+        : (this.editor?.getHTML() ?? "<p></p>"),
+      contentPlain,
+      isPinned: note.isPinned,
+      editorMode: note.editorMode,
+      plainLanguage,
+      isLocked: note.isLocked,
+    };
+  }
 
-    try {
-      let updated: Note;
-      if (this.activeNote.isEncrypted) {
-        const password = this.unlockedPasswords.get(this.activeNote.id);
-        if (!password) return false;
-        this.resetCryptoAutoLockTimer();
-        updated = await api.updateEncryptedNote({
-          id: this.activeNote.id,
-          password,
-          folderId: this.activeNote.folderId,
-          title: this.titleInputEl.value.trim() || "Sin título",
-          contentHtml: html,
-          contentPlain: plain,
-          isPinned: this.activeNote.isPinned,
-          editorMode: this.activeNote.editorMode,
-          plainLanguage: plainLang,
-        });
-      } else {
-        updated = await api.updateNote({
-          id: this.activeNote.id,
-          folderId: this.activeNote.folderId,
-          title: this.titleInputEl.value.trim() || "Sin título",
-          contentHtml: html,
-          contentPlain: plain,
-          isPinned: this.activeNote.isPinned,
-          editorMode: this.activeNote.editorMode,
-          plainLanguage: plainLang,
-          isLocked: this.activeNote.isLocked,
-        });
-      }
-      this.activeNote = updated;
-      const now = new Date();
-      this.saveStatusEl.textContent = `Guardado · ${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
-      this.saveStatusEl.classList.remove("save-error");
-      this.saveRetryBtnEl.classList.add("hidden");
-      if (!updated.isEncrypted) {
-        await this.maybeCreateAutoSnapshot(updated);
-      }
-      await this.refreshNotes();
-      return true;
-    } catch (err) {
-      this.saveStatusEl.textContent = "Error al guardar";
-      this.saveStatusEl.classList.add("save-error");
-      this.saveRetryBtnEl.classList.remove("hidden");
-      showStatusToast(`No se pudieron guardar los cambios: ${err}`, "error");
-      return false;
+  private writeNoteDraft(draft: NoteDraft): Promise<Note> {
+    const { password, isLocked, ...content } = draft;
+    if (password !== null) {
+      this.resetCryptoAutoLockTimer();
+      return api.updateEncryptedNote({ ...content, password });
     }
+    return api.updateNote({ ...content, isLocked });
+  }
+
+  private async onNoteSaved(draft: NoteDraft, updated: Note, superseded: boolean): Promise<void> {
+    const open = this.activeNote;
+    if (open?.id === draft.id) {
+      // Folder, pin and lock have their own commands and may have changed during the write
+      this.activeNote = {
+        ...updated,
+        title: superseded ? open.title : updated.title,
+        folderId: open.folderId,
+        isPinned: open.isPinned,
+        isLocked: open.isLocked,
+      };
+      if (!superseded) {
+        const now = new Date();
+        this.saveStatusEl.textContent = `Guardado · ${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+        this.saveStatusEl.classList.remove("save-error");
+        this.saveRetryBtnEl.classList.add("hidden");
+      }
+    }
+    if (!updated.isEncrypted) {
+      await this.maybeCreateAutoSnapshot(updated);
+    }
+    await this.refreshNotes();
+  }
+
+  private onNoteSaveFailed(err: unknown): void {
+    this.saveStatusEl.textContent = "Error al guardar";
+    this.saveStatusEl.classList.add("save-error");
+    this.saveRetryBtnEl.classList.remove("hidden");
+    showStatusToast(`No se pudieron guardar los cambios: ${err}`, "error");
   }
 
   private async maybeCreateAutoSnapshot(note: Note): Promise<void> {

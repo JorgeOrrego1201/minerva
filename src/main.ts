@@ -316,6 +316,17 @@ class MinervaApp {
       this.switchTab("calendar");
       this.calendarView.openCreateModal();
     });
+
+    await api.onQuitRequested(() => void this.handleQuitRequest());
+  }
+
+  private async handleQuitRequest(): Promise<void> {
+    const canQuit = await this.notesView.confirmLeaveActiveNote(() => {
+      // Stops the backend's exit timeout and shows the window while the user decides
+      void api.cancelQuit();
+      this.switchTab("notes");
+    });
+    if (canQuit) await api.finishQuit();
   }
 
   private toggleActiveSidebar(): void {

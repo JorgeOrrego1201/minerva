@@ -11,12 +11,14 @@ Son independientes; lánzalas en paralelo:
 
 ```bash
 npm run build                                        # tsc + vite
+npm test                                             # Vitest
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml      # pruebas Rust
 ```
 
 En un clon limpio, antes `npm ci` y `npm run build`, en el orden del CI. El aviso de Vite por un bloque mayor de 500 kB es conocido.
 
-No hay pruebas automáticas del frontend ni linter: `npm run build` solo demuestra que los tipos encajan. Un cambio visual o del editor hay que verlo funcionando. Si no puedes, dilo y enumera qué falta por comprobar.
+Las pruebas de frontend solo cubren el guardado de notas y no hay linter de TypeScript. Un cambio visual o del editor hay que verlo funcionando. Si no puedes, dilo y enumera qué falta por comprobar.
 
 ## Ver la interfaz
 

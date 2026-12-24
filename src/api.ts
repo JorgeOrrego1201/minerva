@@ -122,7 +122,10 @@ export const api = {
   },
 
   async getNote(id: string): Promise<Note | null> {
-    if (!isTauri()) return mockStore.notes.find((n) => n.id === id) ?? null;
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === id);
+      return n ? { ...n } : null; // a copy, as IPC does: the view edits the open note
+    }
     return invoke<Note | null>("get_note", { id });
   },
 
@@ -161,6 +164,16 @@ export const api = {
       throw new Error("Note not found");
     }
     return invoke<Note>("update_note", { input });
+  },
+
+  async moveNoteToFolder(id: string, folderId: string | null): Promise<Note> {
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === id);
+      if (!n) throw new Error("La nota no existe");
+      n.folderId = folderId;
+      return n;
+    }
+    return invoke<Note>("move_note_to_folder", { id, folderId });
   },
 
   async togglePinNote(id: string): Promise<Note> {
@@ -380,6 +393,22 @@ export const api = {
   async onTrayNewReminder(cb: () => void): Promise<UnlistenFn> {
     if (!isTauri()) return () => {};
     return listen("tray-new-reminder", () => cb());
+  },
+
+  /** The app wants to exit: save, then answer with finishQuit() or cancelQuit(). */
+  async onQuitRequested(cb: () => void): Promise<UnlistenFn> {
+    if (!isTauri()) return () => {};
+    return listen("app-quit-requested", () => cb());
+  },
+
+  async finishQuit(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("finish_quit");
+  },
+
+  async cancelQuit(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("cancel_quit");
   },
 
   // ==================== EXPORT, IMPORT & NATIVE DIALOGS ====================

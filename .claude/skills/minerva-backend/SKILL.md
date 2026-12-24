@@ -30,13 +30,13 @@ Archivos: `src-tauri/src/{lib,commands,crypto}.rs`, `src-tauri/src/db/{mod,model
 
 ## Esquema y migraciones
 
-No hay tabla de versiones. `init_schema` corre en cada arranque y debe ser idempotente, sobre bases nuevas y antiguas.
+La versión está en `PRAGMA user_version` y la constante `SCHEMA_VERSION`. Si la base es anterior, `init_schema` la copia a `backups/minerva-pre-migracion-*.db` y ejecuta los pasos pendientes de `run_migrations` en una transacción. Una base nueva pasa por los mismos pasos, y una de versión futura se rechaza.
 
-Para añadir una columna a `notes`:
+No cambies `migrate_to_v1`: no volverá a ejecutarse en las bases ya migradas. Para añadir una columna a `notes`:
 
-1. En el `CREATE TABLE` (bases nuevas).
-2. En un `ALTER TABLE` condicionado por `PRAGMA table_info` (bases existentes), con `DEFAULT` si es `NOT NULL`.
-3. Si lleva índice, créalo **después** del `ALTER`, como `idx_notes_deleted_at`. Dentro del batch inicial fallaría en bases antiguas y la app no abriría.
+1. Sube `SCHEMA_VERSION` y añade `if from < N` en `run_migrations`.
+2. En ese paso, usa `ALTER TABLE` con `DEFAULT` si es `NOT NULL`.
+3. Si lleva índice, créalo después del `ALTER`.
 4. `map_note` lee por posición: añade la columna **al final** y actualiza todos los `SELECT` que lo usan (`grep -n "is_encrypted, deleted_at" src-tauri/src/db/mod.rs`).
 5. `Note` en Rust, `create_note`, `Note` en `types.ts` y el mock de `createNote`.
 
@@ -81,6 +81,6 @@ La CSP es `null` y el frontend tiene acceso a todos los comandos, así que un XS
 
 ## Pruebas
 
-`Database::open_in_memory()` para lógica; `open_in_temp_dir()` si intervienen adjuntos o respaldos, borrando la carpeta al final. Para migraciones, crea a mano la tabla antigua y comprueba que `init_schema` la actualiza sin perder datos.
+`Database::open_in_memory()` para lógica; `open_in_temp_dir()` si intervienen adjuntos o respaldos, borrando la carpeta al final. Para migraciones, crea a mano la tabla antigua y comprueba que `Database::open` la actualiza sin perder datos.
 
 Al terminar, sigue la skill `minerva-verificar`.

@@ -62,6 +62,7 @@ Usa mensajes descriptivos siguiendo [Conventional Commits](https://www.conventio
 ## Lista de verificación antes de abrir un Pull Request
 
 - [ ] `npm run build` (`tsc && vite build`) finaliza sin errores ni warnings de tipado.
+- [ ] `npm test` pasa y `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` no muestra avisos.
 - [ ] `cargo test --manifest-path src-tauri/Cargo.toml` pasa todas las pruebas sin errores.
 - [ ] Los structs en `src-tauri/src/db/models.rs` y los tipos en `src/types.ts` mantienen paridad `camelCase`.
 - [ ] Las fechas usan hora local (`toDateKey`/`toLocalIso` y `Local::now().naive_local()`).

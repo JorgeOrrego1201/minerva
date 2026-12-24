@@ -47,11 +47,11 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 ## 3. Fase 0 — Preparación
 
-- [ ] **0.1** Confirmar o apartar los cambios que ya están sin confirmar en el árbol de trabajo, para no mezclarlos con este plan.
-- [ ] **0.2** Añadir Vitest y jsdom como dependencias de desarrollo, el script `npm test` y su ejecución en `.github/workflows/ci.yml`. No afectan al tamaño de la app.
-- [ ] **0.3** Añadir `cargo clippy` al CI y resolver los 4 avisos actuales.
-- [ ] **0.4** Introducir `PRAGMA user_version` en `db/mod.rs`. Conservar las migraciones idempotentes actuales como versión 1 y ejecutar cada una nueva dentro de una transacción.
-- [ ] **0.5** Copiar la base con `VACUUM INTO` antes de aplicar una migración. Si la copia falla, no migrar.
+- [x] **0.1** Confirmar o apartar los cambios que ya están sin confirmar en el árbol de trabajo, para no mezclarlos con este plan.
+- [x] **0.2** Añadir Vitest y jsdom como dependencias de desarrollo, el script `npm test` y su ejecución en `.github/workflows/ci.yml`. No afectan al tamaño de la app.
+- [x] **0.3** Añadir `cargo clippy` al CI y resolver los 4 avisos actuales.
+- [x] **0.4** Introducir `PRAGMA user_version` en `db/mod.rs`. Conservar las migraciones idempotentes actuales como versión 1 y ejecutar cada una nueva dentro de una transacción.
+- [x] **0.5** Copiar la base con `VACUUM INTO` antes de aplicar una migración. Si la copia falla, no migrar.
 
 **Aceptación:** una base de v2.1 se abre, se migra una sola vez y conserva notas, eventos y ajustes.
 
@@ -61,13 +61,13 @@ El plan usa la opción propuesta si no se decide otra cosa.
 
 **Archivos:** `src/editor/notesView.ts`, `src/main.ts` y un módulo nuevo, `src/editor/noteSaveQueue.ts`.
 
-- [ ] **1.1** Capturar ID, título, contenido, modo y contraseña **antes** de la primera espera. Al recibir la respuesta, actualizar `activeNote` solo si sigue abierta la misma nota.
-- [ ] **1.2** Crear una cola que ejecute un guardado a la vez y conserve el último contenido pendiente. Marcar la nota como limpia solo si no se editó durante el guardado.
-- [ ] **1.3** Hacer que `flushPendingSave()` espere también el guardado en curso y devuelva si tuvo éxito. Hoy no hace nada si el temporizador ya se disparó.
-- [ ] **1.4** Si falla el guardado al cambiar de nota, permanecer en ella y ofrecer **Reintentar**, **Copiar contenido** y **Descartar**.
-- [ ] **1.5** Aplicar la misma regla en todas las llamadas a `flushPendingSave`: papelera, duplicar, convertir de modo, cifrar, bloquear, importar, exportar y cambiar de pestaña. El bloqueo por inactividad no debe vaciar el editor si el guardado falló.
-- [ ] **1.6** Al cerrar la ventana sin minimizar a la bandeja, o al pulsar *Salir*, pedir al frontend que guarde y esperar su confirmación con un límite de tiempo.
-- [ ] **1.7** Crear un comando `move_note_to_folder` que cambie solo la carpeta. Corrige el fallo al mover notas cifradas y evita reescribir el contenido.
+- [x] **1.1** Capturar ID, título, contenido, modo y contraseña **antes** de la primera espera. Al recibir la respuesta, actualizar `activeNote` solo si sigue abierta la misma nota.
+- [x] **1.2** Crear una cola que ejecute un guardado a la vez y conserve el último contenido pendiente. Marcar la nota como limpia solo si no se editó durante el guardado.
+- [x] **1.3** Hacer que `flushPendingSave()` espere también el guardado en curso y devuelva si tuvo éxito. Hoy no hace nada si el temporizador ya se disparó.
+- [x] **1.4** Si falla el guardado al cambiar de nota, permanecer en ella y ofrecer **Reintentar**, **Copiar contenido** y **Descartar**.
+- [x] **1.5** Aplicar la misma regla en todas las llamadas a `flushPendingSave`: papelera, duplicar, convertir de modo, cifrar, bloquear, importar, exportar y cambiar de pestaña. El bloqueo por inactividad no debe vaciar el editor si el guardado falló.
+- [x] **1.6** Al cerrar la ventana sin minimizar a la bandeja, o al pulsar *Salir*, pedir al frontend que guarde y esperar su confirmación con un límite de tiempo.
+- [x] **1.7** Crear un comando `move_note_to_folder` que cambie solo la carpeta. Corrige el fallo al mover notas cifradas y evita reescribir el contenido.
 
 **Pruebas**
 

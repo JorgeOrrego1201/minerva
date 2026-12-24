@@ -21,6 +21,17 @@ pub struct AppState {
     pub db: Arc<Database>,
 }
 
+/// Answers to `quit::request_quit`: the interface has saved everything, or needs the user first.
+#[tauri::command]
+pub fn finish_quit(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+pub fn cancel_quit(app: AppHandle) {
+    crate::quit::cancel_quit(&app);
+}
+
 #[tauri::command]
 pub fn list_folders(state: State<'_, AppState>) -> Result<Vec<Folder>, String> {
     state.db.list_folders()
@@ -87,6 +98,15 @@ pub fn update_note(
     input: UpdateNoteInput,
 ) -> Result<Note, String> {
     state.db.update_note(input)
+}
+
+#[tauri::command]
+pub fn move_note_to_folder(
+    state: State<'_, AppState>,
+    id: String,
+    folder_id: Option<String>,
+) -> Result<Note, String> {
+    state.db.move_note_to_folder(&id, folder_id.as_deref())
 }
 
 #[tauri::command]

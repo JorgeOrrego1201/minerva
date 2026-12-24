@@ -36,6 +36,7 @@ minerva/
 │   ├── api.ts                       # Bridge tipado sobre invoke(), listen() y plugin-dialog
 │   ├── editor/
 │   │   ├── notesView.ts             # Notas, carpetas (D&D + menú contextual), papelera, exportación y TipTap
+│   │   ├── noteSaveQueue.ts         # Cola de autoguardado: un guardado a la vez y sin perder ediciones
 │   │   ├── fontSizeExtension.ts     # Extensión TipTap para tamaño de fuente en textStyle
 │   │   ├── lineHeightExtension.ts   # Extensión TipTap para interlineado en párrafo/títulos
 │   │   ├── paragraphSpacingExtension.ts  # Espaciado antes/después de párrafo (pt)
@@ -79,6 +80,7 @@ minerva/
         ├── export.rs                # Motor nativo de exportación (.txt, .md, .html, .docx, .odt, .pdf, .zip)
         ├── import_doc.rs            # Motor nativo de importación (.txt, .md, .html, .docx)
         ├── scheduler.rs             # Loop Tokio (10s) para notificaciones nativas + evento UI
+        ├── quit.rs                  # Cierre seguro: guarda la nota abierta antes de salir
         ├── tray.rs                  # Icono y menú de la bandeja del sistema
         └── db/
             ├── models.rs            # Structs Serialize/Deserialize (#[serde(rename_all = "camelCase")])
@@ -93,6 +95,7 @@ minerva/
 ```powershell
 npm install
 npm run build        # Ejecuta `tsc && vite build` -> genera dist/
+npm test             # Pruebas de frontend (Vitest)
 ```
 
 ### Backend Rust y Pruebas Unitarias
@@ -148,5 +151,6 @@ npm run tauri -- build --bundles nsis
 11. **Nodos nuevos del editor:**
    - Añadirlos en los dos parsers de `export.rs` (`parse_pm_*` y `doc_from_html`); si falta uno en línea, su texto desaparece del archivo exportado.
 12. **Carpetas:** máximo 3 niveles; el backend valida profundidad y ciclos.
-13. **Pruebas obligatorias tras cambios:**
-   - Validar siempre con `npm run build` (`tsc && vite build`) y `cargo test --manifest-path src-tauri/Cargo.toml`.
+13. **Cierre de la app:** *Salir* y cerrar la ventana sin bandeja pasan por `quit::request_quit`, que espera hasta 10 s a que la interfaz guarde. No llamar a `app.exit` directamente.
+14. **Pruebas obligatorias tras cambios:**
+   - Validar siempre con `npm run build` (`tsc && vite build`), `npm test` y `cargo test --manifest-path src-tauri/Cargo.toml`.

@@ -22,6 +22,10 @@ use self::models::{
 };
 
 pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
+/// Schema version stored in `PRAGMA user_version`. Databases up to v2.1 have 0.
+/// To change the schema, raise it and add a step in `run_migrations`.
+const SCHEMA_VERSION: i64 = 1;
+
 /// Local hour (09:00) used as the base reminder time for all-day events.
 pub const ALL_DAY_ALERT_HOUR: u32 = 9;
 
@@ -119,13 +123,68 @@ impl Database {
         self.data_dir().map(|d| d.join("attachments"))
     }
 
+    /// Brings the schema up to `SCHEMA_VERSION`, copying existing data to `backups/` first.
     fn init_schema(&self) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("No se pudo leer la versión de la base de datos: {e}"))?;
+        if version > SCHEMA_VERSION {
+            return Err("La base de datos se creó con una versión más reciente de Minerva. Actualiza la aplicación para abrirla.".into());
+        }
+
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+            .map_err(|e| format!("Error configurando SQLite: {e}"))?;
+
+        if version < SCHEMA_VERSION {
+            self.backup_before_migration_locked(&conn, version)?;
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            Self::run_migrations(&tx, version)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(|e| format!("Error guardando la versión de la base de datos: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("Error confirmando la migración: {e}"))?;
+        }
+
+        self.seed_builtin_templates_locked(&conn)
+    }
+
+    /// Does nothing for a database without data. If the copy fails, the migration must not run.
+    fn backup_before_migration_locked(&self, conn: &Connection, version: i64) -> Result<(), String> {
+        let Some(dir) = self.data_dir() else {
+            return Ok(());
+        };
+        let has_data: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !has_data {
+            return Ok(());
+        }
+        let backups_dir = dir.join("backups");
+        std::fs::create_dir_all(&backups_dir)
+            .map_err(|e| format!("No se pudo crear la carpeta de respaldos: {e}"))?;
+        let stamp = Local::now().format("%Y%m%d-%H%M%S");
+        let target = backups_dir.join(format!("minerva-pre-migracion-v{version}-{stamp}.db"));
+        conn.execute("VACUUM INTO ?1", params![target.to_string_lossy()])
+            .map_err(|e| format!("No se pudo copiar la base de datos antes de actualizarla: {e}"))?;
+        Ok(())
+    }
+
+    fn run_migrations(conn: &Connection, from: i64) -> Result<(), String> {
+        if from < 1 {
+            Self::migrate_to_v1(conn)?;
+        }
+        Ok(())
+    }
+
+    /// Creates the v2.1 schema, or completes the one left by any earlier version.
+    fn migrate_to_v1(conn: &Connection) -> Result<(), String> {
         conn.execute_batch(
             "
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-
             CREATE TABLE IF NOT EXISTS folders (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -246,8 +305,6 @@ impl Database {
             ",
         )
         .map_err(|e| format!("Error inicializando esquema SQLite: {e}"))?;
-
-        self.seed_builtin_templates_locked(&conn)?;
 
         // Idempotent migrations for existing databases missing newer columns on `notes`
         let note_cols: Vec<String> = {
@@ -852,6 +909,38 @@ impl Database {
         conn.query_row(
             "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
             params![input.id],
+            map_note,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Changes only the folder, so it also works on encrypted and read-only notes.
+    pub fn move_note_to_folder(&self, id: &str, folder_id: Option<&str>) -> Result<Note, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        if let Some(fid) = folder_id {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM folders WHERE id = ?1)",
+                    params![fid],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !exists {
+                return Err("La carpeta de destino ya no existe".into());
+            }
+        }
+        let changed = conn
+            .execute(
+                "UPDATE notes SET folder_id = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+                params![folder_id, id],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err("La nota no existe o está en la papelera".into());
+        }
+        conn.query_row(
+            "SELECT id, folder_id, title, content_html, content_plain, is_pinned, editor_mode, plain_language, is_locked, is_encrypted, deleted_at, created_at, updated_at FROM notes WHERE id = ?1",
+            params![id],
             map_note,
         )
         .map_err(|e| e.to_string())
@@ -2023,10 +2112,10 @@ impl Database {
                         settings.editor_width_mode = pair.1;
                     }
                 }
-                "default_new_note_mode" => {
-                    if pair.1 == "ask" || pair.1 == "rich" || pair.1 == "plain" {
-                        settings.default_new_note_mode = pair.1;
-                    }
+                "default_new_note_mode"
+                    if matches!(pair.1.as_str(), "ask" | "rich" | "plain") =>
+                {
+                    settings.default_new_note_mode = pair.1;
                 }
                 _ => {}
             }
@@ -3116,6 +3205,109 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open_in_temp_dir(&dir.join("test.db")).unwrap();
         (dir, db)
+    }
+
+    fn schema_version(db: &Database) -> i64 {
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn test_old_database_is_backed_up_and_migrated_once() {
+        let dir = std::env::temp_dir().join(format!("minerva-mig-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        // Schema of v2.0: no editor modes, encryption or subfolders
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+                 CREATE TABLE notes (id TEXT PRIMARY KEY, folder_id TEXT, title TEXT NOT NULL, content_html TEXT NOT NULL, content_plain TEXT NOT NULL, is_pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO folders VALUES ('f1', 'Clase', '#2563EB', 0, '2026-01-01T00:00:00');
+                 INSERT INTO notes VALUES ('n1', 'f1', 'Antigua', '<p>hola</p>', 'hola', 1, '2026-01-01T00:00:00', '2026-01-01T00:00:00');
+                 INSERT INTO settings VALUES ('theme', 'dark');",
+            )
+            .unwrap();
+
+        for _ in 0..2 {
+            let db = Database::open(&path).unwrap();
+            assert_eq!(schema_version(&db), SCHEMA_VERSION);
+            let note = db.get_note("n1").unwrap().unwrap();
+            assert_eq!((note.title.as_str(), note.editor_mode.as_str()), ("Antigua", "rich"));
+            assert_eq!(note.folder_id.as_deref(), Some("f1"));
+            assert_eq!(db.get_settings().unwrap().theme, "dark");
+        }
+
+        let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("backups"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let copy = Connection::open(&backups[0]).unwrap();
+        let title: String = copy
+            .query_row("SELECT title FROM notes WHERE id = 'n1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(title, "Antigua");
+        drop(copy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_migration_does_not_run_without_backup() {
+        let dir = std::env::temp_dir().join(format!("minerva-mig-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE notes (id TEXT PRIMARY KEY);")
+            .unwrap();
+        // A file where the folder should be makes the copy impossible
+        std::fs::write(dir.join("backups"), b"x").unwrap();
+
+        assert!(Database::open(&path).is_err());
+        let conn = Connection::open(&path).unwrap();
+        let tables: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tables, 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_newer_database_is_rejected() {
+        let (dir, db) = temp_db("newer");
+        db.conn
+            .lock()
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(db);
+        assert!(Database::open(&dir.join("test.db")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_move_encrypted_note_between_folders() {
+        let db = Database::open_in_memory().unwrap();
+        let folder = db.create_folder("Privado".into(), "#2563EB".into(), None).unwrap();
+        let note = note_with_html(&db, "<p>secreto</p>");
+        let encrypted = db.encrypt_note(&note.id, "clave-segura").unwrap();
+
+        let moved = db.move_note_to_folder(&note.id, Some(&folder.id)).unwrap();
+        assert_eq!(moved.folder_id.as_deref(), Some(folder.id.as_str()));
+        assert_eq!(moved.updated_at, encrypted.updated_at);
+        assert_eq!(db.decrypt_note_view(&note.id, "clave-segura").unwrap().html, "<p>secreto</p>");
+
+        assert_eq!(db.move_note_to_folder(&note.id, None).unwrap().folder_id, None);
+        assert!(db.move_note_to_folder(&note.id, Some("no-existe")).is_err());
+        db.delete_note(&note.id).unwrap();
+        assert!(db.move_note_to_folder(&note.id, Some(&folder.id)).is_err());
     }
 
     fn note_with_html(db: &Database, html: &str) -> Note {

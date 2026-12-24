@@ -89,6 +89,54 @@ export function confirmDialog(opts: ConfirmDialogOptions): Promise<boolean> {
   });
 }
 
+/** Asks what to do with edits that could not be saved. Null keeps the note open. */
+export function unsavedNoteDialog(title: string): Promise<"retry" | "copy" | "discard" | null> {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal-card modal-card-sm" role="alertdialog" aria-modal="true" aria-labelledby="unsaved-title" aria-describedby="unsaved-desc">
+        <div class="modal-header">
+          <h3 id="unsaved-title">No se pudo guardar la nota</h3>
+          <button type="button" class="icon-btn-xs" data-choice="" title="Cerrar" aria-label="Cerrar">${icons.close(14)}</button>
+        </div>
+        <div class="modal-body">
+          <p class="dialog-message" id="unsaved-desc">Los últimos cambios de "${escapeHtml(title)}" no están guardados. Si los descartas, se perderán.</p>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-danger-ghost" data-choice="discard">Descartar cambios</button>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-ghost" data-choice="copy">Copiar texto</button>
+              <button type="button" class="btn btn-primary" data-choice="retry">Reintentar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const cleanup = (result: "retry" | "copy" | "discard" | null) => {
+      document.removeEventListener("keydown", onKey);
+      overlay.remove();
+      resolve(result);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cleanup(null);
+    };
+
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) cleanup(null);
+    });
+    overlay.querySelectorAll<HTMLButtonElement>("[data-choice]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        cleanup((btn.dataset.choice || null) as "retry" | "copy" | "discard" | null);
+      });
+    });
+
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(overlay);
+    overlay.querySelector<HTMLButtonElement>('[data-choice="retry"]')?.focus();
+  });
+}
+
 export function folderDialog(
   initial?: { id?: string; name: string; color: string; parentId?: string | null },
   allFolders: Folder[] = []

@@ -26,8 +26,11 @@ En modo `plain` la fuente es `contentPlain`, y `contentHtml` es un `<pre><code>`
 ## Ciclo de vida de la nota
 
 - **Abrir:** `selectNote` guarda lo pendiente, carga la nota y rellena el editor con `isHydrating = true`. Cualquier `setContent` programático necesita esa bandera y `false` como segundo argumento; si no, dispara un guardado.
-- **Guardar:** `scheduleAutosave()` espera 450 ms y llama a `saveActiveNoteNow`, que elige entre `updateNote` y `updateEncryptedNote`.
-- **Antes de operar** sobre la nota activa (exportar, duplicar, convertir, borrar), llama a `await this.flushPendingSave()`.
+- **Guardar:** `scheduleAutosave()` marca la nota como pendiente en `NoteSaveQueue`, que espera 450 ms y hace un guardado a la vez. `captureActiveNote` reúne los datos antes de la primera espera; `writeNoteDraft` elige entre `updateNote` y `updateEncryptedNote`.
+- **Antes de operar** sobre la nota activa sin salir de ella (cifrar, convertir, bloquear): `if (!(await this.flushPendingSave())) return;`.
+- **Antes de sustituirla o cerrarla:** `if (!(await this.confirmLeaveActiveNote())) return;`. Si el guardado falla, el usuario elige entre reintentar, copiar o descartar. `selectNote` ya lo hace, pero puede quedarse en la nota actual.
+- **Al cerrarla**, usa `closeActiveNote()`. Si un comando reescribe la nota abierta, llama a `this.saves.reset()` antes de recargarla.
+- **Carpeta:** `moveNoteToFolder`, nunca `updateNote`.
 - **Permiso para editar:** comprueba `isActiveNoteEditable()`. Cubre papelera, solo lectura y cifrado sin desbloquear; mirar solo `deletedAt` no basta.
 - **Tras cambiar datos:** `refreshNotes()` actualiza listas, etiquetas, pestañas y enlaces entrantes.
 
