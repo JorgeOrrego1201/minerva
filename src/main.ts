@@ -4,7 +4,7 @@ import { CalendarView } from "./calendar/calendarView";
 import { NotesView } from "./editor/notesView";
 import type { AppSettings, ReminderEvent } from "./types";
 import { CommandPalette } from "./utils/commandPalette";
-import { escapeHtml, formatBytes, formatTimeHM, toDateKey } from "./utils/date";
+import { escapeHtml, formatBytes, formatEventTimeEs, formatFullDateEs, formatTimeHM, parseLocalIso, toDateKey } from "./utils/date";
 import { confirmDialog, openShortcutsHelpModal, showStatusToast } from "./utils/dialogs";
 import { icons } from "./utils/icons";
 import { playAlertChime } from "./utils/sound";
@@ -144,6 +144,7 @@ class MinervaApp {
 
     this.bindGlobalEvents();
     await this.bindTauriListeners();
+    await this.reportRestoreOutcome();
   }
 
   private renderAppShell(): void {
@@ -306,6 +307,7 @@ class MinervaApp {
       this.showReminderAlertToast(ev);
       void this.calendarView.refresh();
     });
+    await api.notifyUiReady();
 
     await api.onTrayNewNote(() => {
       this.switchTab("notes");
@@ -316,6 +318,75 @@ class MinervaApp {
       this.switchTab("calendar");
       this.calendarView.openCreateModal();
     });
+
+    await api.onAutoBackupFailed((error) => {
+      showStatusToast(`No se pudo crear la copia automática: ${error}`, "error");
+    });
+
+    await api.onQuitRequested(() => void this.handleQuitRequest());
+  }
+
+  private async handleQuitRequest(): Promise<void> {
+    const canQuit = await this.notesView.confirmLeaveActiveNote(() => {
+      // Stops the backend's exit timeout and shows the window while the user decides
+      void api.cancelQuit();
+      this.switchTab("notes");
+    });
+    if (canQuit) await api.finishQuit();
+  }
+
+  private async reportRestoreOutcome(): Promise<void> {
+    const outcome = await api.takeRestoreOutcome().catch(() => null);
+    if (outcome?.status === "restored") {
+      showStatusToast("Respaldo restaurado. Los datos anteriores están en la carpeta backups.", "success", {
+        actionLabel: "Mostrar",
+        onAction: () => this.showInFolder(outcome.detail),
+        durationMs: 15000,
+      });
+    } else if (outcome) {
+      showStatusToast(`No se restauró el respaldo y tus datos siguen como estaban: ${outcome.detail}`, "error", {
+        durationMs: 15000,
+      });
+    }
+  }
+
+  private showInFolder(path: string): void {
+    void api.revealInFolder(path).catch((err) => showStatusToast(String(err), "error"));
+  }
+
+  private async restoreBackup(): Promise<void> {
+    const path = await api.pickBackupPath();
+    if (!path) return;
+    showStatusToast("Comprobando el respaldo…", "info");
+    const info = await api.prepareRestore(path);
+
+    const lines = [
+      info.fileName,
+      `Creado el ${formatFullDateEs(parseLocalIso(info.createdAt)).toLowerCase()} a las ${formatTimeHM(info.createdAt)}`,
+      `Contiene ${info.notesCount} notas, ${info.trashedNotesCount} en papelera y ${info.eventsCount} recordatorios.`,
+      "",
+    ];
+    if (!info.includesAttachments) {
+      lines.push("Este archivo no incluye imágenes ni adjuntos: se usarán los que ya hay en este equipo.");
+    }
+    if (info.missingAttachments > 0) {
+      lines.push(`Faltarán ${info.missingAttachments} imágenes o adjuntos que no se encuentran.`);
+    }
+    lines.push(
+      "Reemplazará todas tus notas y recordatorios actuales, que se guardarán en la carpeta backups. Minerva se reiniciará."
+    );
+    const accepted = await confirmDialog({
+      title: "¿Restaurar este respaldo?",
+      message: lines.join("\n"),
+      confirmText: "Restaurar y reiniciar",
+      danger: true,
+    });
+    // Unsaved edits must reach the data that is kept
+    if (!accepted || !(await this.notesView.confirmLeaveActiveNote())) {
+      await api.cancelRestore();
+      return;
+    }
+    await api.applyRestore();
   }
 
   private toggleActiveSidebar(): void {
@@ -400,9 +471,7 @@ class MinervaApp {
     const card = document.createElement("div");
     card.className = "alert-toast";
     card.style.setProperty("--ev-color", ev.color);
-    const timeStr = ev.allDay
-      ? "Todo el día"
-      : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`;
+    const timeStr = formatEventTimeEs(ev);
 
     card.innerHTML = `
       <div class="alert-toast-head">
@@ -433,9 +502,8 @@ class MinervaApp {
     });
 
     card.querySelector("[data-complete]")!.addEventListener("click", async () => {
-      await api.completeEvent(ev.id);
       card.remove();
-      await this.calendarView.refresh();
+      await this.calendarView.completeFromAlert(ev);
     });
 
     card.querySelector<HTMLButtonElement>("[data-open-note]")?.addEventListener("click", (e) => {
@@ -455,6 +523,9 @@ class MinervaApp {
       api.getExportDir().catch(() => "Documentos\\Minerva"),
     ]);
 
+    const lastBackup = dataInfo.lastAutoBackup
+      ? `${formatFullDateEs(parseLocalIso(dataInfo.lastAutoBackup)).toLowerCase()}, ${formatTimeHM(dataInfo.lastAutoBackup)}`
+      : "todavía ninguna";
     let pendingExportDir: string | null = this.settings.exportDir;
     this.settingsDirty = false;
 
@@ -546,13 +617,24 @@ class MinervaApp {
             <div class="setting-title">Datos locales y copias de seguridad</div>
             <div class="backup-meta">
               <span>${dataInfo.notesCount} notas activas · ${dataInfo.trashedNotesCount} en papelera · ${dataInfo.eventsCount} recordatorios · ${formatBytes(dataInfo.dbSizeBytes)}</span>
+              <span>Copia automática diaria (se conservan 7). Última: ${lastBackup}</span>
               <code class="db-path-code" title="${escapeHtml(dataInfo.dbPath)}">${escapeHtml(dataInfo.dbPath)}</code>
             </div>
             <div class="backup-actions">
-              <button class="btn btn-sm btn-ghost" id="btn-backup-zip">Respaldo completo + adjuntos (.zip)</button>
+              <button class="btn btn-sm btn-ghost" id="btn-backup-zip">Crear respaldo completo (.zip)</button>
               <button class="btn btn-sm btn-ghost" id="btn-backup-db">Solo base de datos (.db)</button>
-              <button class="btn btn-sm btn-ghost" id="btn-backup-json">Exportar datos (.json)</button>
+              <button class="btn btn-sm btn-ghost" id="btn-restore">Restaurar respaldo…</button>
               <button class="btn btn-sm btn-ghost" id="btn-open-data-dir">Abrir carpeta de datos</button>
+            </div>
+          </div>
+
+          <div class="backup-box">
+            <div class="setting-title">Exportación de datos</div>
+            <div class="backup-meta">
+              <span>Carpetas, notas, recordatorios y ajustes en JSON, para usarlos en otros programas. No sirve para restaurar.</span>
+            </div>
+            <div class="backup-actions">
+              <button class="btn btn-sm btn-ghost" id="btn-backup-json">Exportar datos (.json)</button>
             </div>
           </div>
 
@@ -622,25 +704,36 @@ class MinervaApp {
       }
     });
 
-    this.settingsOverlay.querySelector("#btn-backup-zip")!.addEventListener("click", async () => {
-      try {
-        const path = await api.createFullBackupZip();
-        showStatusToast("Respaldo completo (.zip con adjuntos) guardado en backups/", "success");
-        console.info("Full ZIP backup created:", path);
-      } catch (err) {
-        showStatusToast(`Error creando respaldo completo: ${err}`, "error");
-      }
-    });
-
-    this.settingsOverlay.querySelector("#btn-backup-db")!.addEventListener("click", async () => {
-      try {
-        const path = await api.createSqliteBackup();
-        showStatusToast(`Respaldo SQLite guardado en backups/`, "success");
-        console.info("SQLite backup created:", path);
-      } catch (err) {
-        showStatusToast(`Error creando respaldo: ${err}`, "error");
-      }
-    });
+    // Each action can take a while: the button stays disabled so it isn't started twice
+    const bindBackupButton = (selector: string, action: () => Promise<void>, errorText: string) => {
+      const btn = this.settingsOverlay.querySelector<HTMLButtonElement>(selector)!;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          await action();
+        } catch (err) {
+          showStatusToast(`${errorText}: ${err}`, "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    };
+    const announceBackup = (path: string) =>
+      showStatusToast("Respaldo guardado en la carpeta backups", "success", {
+        actionLabel: "Mostrar",
+        onAction: () => this.showInFolder(path),
+      });
+    bindBackupButton(
+      "#btn-backup-zip",
+      async () => announceBackup(await api.createFullBackupZip()),
+      "No se pudo crear el respaldo"
+    );
+    bindBackupButton(
+      "#btn-backup-db",
+      async () => announceBackup(await api.createSqliteBackup()),
+      "No se pudo crear el respaldo"
+    );
+    bindBackupButton("#btn-restore", () => this.restoreBackup(), "No se restauró el respaldo");
 
     this.settingsOverlay.querySelector("#btn-backup-json")!.addEventListener("click", async () => {
       try {
@@ -651,10 +744,10 @@ class MinervaApp {
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `minerva-backup-${toDateKey(new Date())}.json`;
+        a.download = `minerva-datos-${toDateKey(new Date())}.json`;
         a.click();
         URL.revokeObjectURL(url);
-        showStatusToast("Respaldo JSON descargado", "success");
+        showStatusToast("Datos exportados", "success");
       } catch (err) {
         showStatusToast(`Error exportando JSON: ${err}`, "error");
       }

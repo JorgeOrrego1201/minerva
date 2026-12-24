@@ -67,6 +67,10 @@ export interface ReminderEvent {
   linkedNoteId: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Start of the last occurrence that alerted. */
+  lastNotifiedOccurrence: string | null;
+  /** Day of the month a monthly series was created for (31 stays 31 after February). */
+  recurrenceAnchorDay: number | null;
 }
 
 /** Calendar rendering item (may be a virtual projected occurrence of a recurring series). */
@@ -181,6 +185,7 @@ export interface AttachmentInfo {
 export interface DecryptedNoteContent {
   html: string;
   plain: string;
+  comments: NoteComment[];
 }
 
 export interface UpdateEncryptedNoteInput {
@@ -217,13 +222,31 @@ export interface DataInfo {
   notesCount: number;
   trashedNotesCount: number;
   eventsCount: number;
+  lastAutoBackup: string | null;
+}
+
+/** A backup that passed every check, before restoring it. */
+export interface BackupInfo {
+  fileName: string;
+  createdAt: string;
+  notesCount: number;
+  trashedNotesCount: number;
+  eventsCount: number;
+  includesAttachments: boolean;
+  missingAttachments: number;
+}
+
+/** `detail` is the folder with the replaced data, or the error. */
+export interface RestoreOutcome {
+  status: "restored" | "failed";
+  detail: string;
 }
 
 export interface BackupSnapshot {
   exportedAt: string;
   appVersion: string;
   folders: Folder[];
-  notes: Note[];
+  notes: Array<Note & { cryptoSalt: string | null; cryptoNonce: string | null }>;
   events: ReminderEvent[];
   settings: AppSettings;
 }

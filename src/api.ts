@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
   AttachmentInfo,
+  BackupInfo,
   BackupSnapshot,
   CreateCommentInput,
   CreateEventInput,
@@ -21,10 +22,12 @@ import type {
   NoteSnapshot,
   NoteTemplate,
   ReminderEvent,
+  RestoreOutcome,
   UpdateEncryptedNoteInput,
   UpdateEventInput,
   UpdateNoteInput,
 } from "./types";
+import { addMinutesIso, firstOccurrenceAfter, minutesBetween, occurrenceStart } from "./utils/date";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -32,6 +35,7 @@ const mockStore = {
   folders: [] as Folder[],
   notes: [] as Note[],
   comments: [] as NoteComment[],
+  encrypted: new Map<string, { password: string; content: DecryptedNoteContent }>(),
   events: [] as ReminderEvent[],
   snapshots: [] as NoteSnapshot[],
   templates: [
@@ -56,6 +60,12 @@ const mockStore = {
     defaultNewNoteMode: "ask",
   } as AppSettings,
 };
+
+function mockDecrypt(id: string, password: string): DecryptedNoteContent {
+  const secret = mockStore.encrypted.get(id);
+  if (secret?.password !== password) throw new Error("Contraseña incorrecta o contenido dañado");
+  return secret.content;
+}
 
 export const api = {
   async listFolders(): Promise<Folder[]> {
@@ -122,7 +132,10 @@ export const api = {
   },
 
   async getNote(id: string): Promise<Note | null> {
-    if (!isTauri()) return mockStore.notes.find((n) => n.id === id) ?? null;
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === id);
+      return n ? { ...n } : null; // a copy, as IPC does: the view edits the open note
+    }
     return invoke<Note | null>("get_note", { id });
   },
 
@@ -152,6 +165,9 @@ export const api = {
 
   async updateNote(input: UpdateNoteInput): Promise<Note> {
     if (!isTauri()) {
+      if (mockStore.encrypted.has(input.id)) {
+        throw new Error("Esta nota está cifrada; usa el flujo de guardado cifrado");
+      }
       const idx = mockStore.notes.findIndex((n) => n.id === input.id);
       const now = new Date().toISOString().slice(0, 19);
       if (idx >= 0) {
@@ -161,6 +177,16 @@ export const api = {
       throw new Error("Note not found");
     }
     return invoke<Note>("update_note", { input });
+  },
+
+  async moveNoteToFolder(id: string, folderId: string | null): Promise<Note> {
+    if (!isTauri()) {
+      const n = mockStore.notes.find((x) => x.id === id);
+      if (!n) throw new Error("La nota no existe");
+      n.folderId = folderId;
+      return n;
+    }
+    return invoke<Note>("move_note_to_folder", { id, folderId });
   },
 
   async togglePinNote(id: string): Promise<Note> {
@@ -244,6 +270,8 @@ export const api = {
         linkedNoteId: input.linkedNoteId ?? null,
         createdAt: now,
         updatedAt: now,
+        lastNotifiedOccurrence: null,
+        recurrenceAnchorDay: Number(input.startAt.slice(8, 10)),
       };
       mockStore.events.push(ev);
       return ev;
@@ -255,9 +283,16 @@ export const api = {
     if (!isTauri()) {
       const idx = mockStore.events.findIndex((e) => e.id === input.id);
       if (idx >= 0) {
+        const prev = mockStore.events[idx];
+        const sameSeries =
+          prev.recurrenceRule === input.recurrenceRule &&
+          prev.startAt.slice(0, 10) === input.startAt.slice(0, 10);
         mockStore.events[idx] = {
-          ...mockStore.events[idx],
+          ...prev,
           ...input,
+          recurrenceAnchorDay: sameSeries
+            ? prev.recurrenceAnchorDay
+            : Number(input.startAt.slice(8, 10)),
           updatedAt: new Date().toISOString().slice(0, 19),
         };
         return mockStore.events[idx];
@@ -275,13 +310,32 @@ export const api = {
     return invoke("delete_event", { id });
   },
 
-  async completeEvent(id: string): Promise<ReminderEvent> {
+  /** A series moves on to the first occurrence after `occurrenceStartAt`. */
+  async completeEvent(id: string, occurrenceStartAt?: string): Promise<ReminderEvent> {
     if (!isTauri()) {
       const ev = mockStore.events.find((e) => e.id === id)!;
-      ev.status = ev.status === "COMPLETED" ? "PENDING" : "COMPLETED";
+      if (ev.recurrenceRule !== "NONE" && ev.status !== "COMPLETED") {
+        const next = occurrenceStart(ev, firstOccurrenceAfter(ev, occurrenceStartAt ?? ev.startAt))!;
+        ev.endAt = addMinutesIso(next, minutesBetween(ev.startAt, ev.endAt));
+        ev.startAt = next;
+        ev.status = "PENDING";
+      } else {
+        ev.status = ev.status === "COMPLETED" ? "PENDING" : "COMPLETED";
+      }
       return ev;
     }
-    return invoke<ReminderEvent>("complete_event", { id });
+    return invoke<ReminderEvent>("complete_event", { id, occurrenceStart: occurrenceStartAt ?? null });
+  },
+
+  /** Puts back an event exactly as it was, including its alert state. */
+  async restoreEvent(event: ReminderEvent): Promise<ReminderEvent> {
+    if (!isTauri()) {
+      const idx = mockStore.events.findIndex((e) => e.id === event.id);
+      if (idx < 0) throw new Error("El recordatorio ya no existe");
+      mockStore.events[idx] = { ...event };
+      return event;
+    }
+    return invoke<ReminderEvent>("restore_event", { event });
   },
 
   async snoozeEvent(id: string, minutes: number): Promise<ReminderEvent> {
@@ -315,6 +369,7 @@ export const api = {
         notesCount: mockStore.notes.filter((n) => !n.deletedAt).length,
         trashedNotesCount: mockStore.notes.filter((n) => Boolean(n.deletedAt)).length,
         eventsCount: mockStore.events.length,
+        lastAutoBackup: null,
       };
     }
     return invoke<DataInfo>("get_data_info");
@@ -326,7 +381,7 @@ export const api = {
         exportedAt: new Date().toISOString().slice(0, 19),
         appVersion: "0.1.0",
         folders: mockStore.folders,
-        notes: mockStore.notes,
+        notes: mockStore.notes.map((n) => ({ ...n, cryptoSalt: null, cryptoNonce: null })),
         events: mockStore.events,
         settings: mockStore.settings,
       };
@@ -372,6 +427,11 @@ export const api = {
     return listen<ReminderEvent>("reminder-triggered", (event) => cb(event.payload));
   },
 
+  /** Tells the backend that alerts can be shown. */
+  async notifyUiReady(): Promise<void> {
+    if (isTauri()) await emit("ui-ready");
+  },
+
   async onTrayNewNote(cb: () => void): Promise<UnlistenFn> {
     if (!isTauri()) return () => {};
     return listen("tray-new-note", () => cb());
@@ -380,6 +440,22 @@ export const api = {
   async onTrayNewReminder(cb: () => void): Promise<UnlistenFn> {
     if (!isTauri()) return () => {};
     return listen("tray-new-reminder", () => cb());
+  },
+
+  /** The app wants to exit: save, then answer with finishQuit() or cancelQuit(). */
+  async onQuitRequested(cb: () => void): Promise<UnlistenFn> {
+    if (!isTauri()) return () => {};
+    return listen("app-quit-requested", () => cb());
+  },
+
+  async finishQuit(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("finish_quit");
+  },
+
+  async cancelQuit(): Promise<void> {
+    if (!isTauri()) return;
+    return invoke("cancel_quit");
   },
 
   // ==================== EXPORT, IMPORT & NATIVE DIALOGS ====================
@@ -665,40 +741,83 @@ export const api = {
 
   // ==================== ENCRYPTION & DEDUPLICATED ATTACHMENTS ====================
 
+  /** Follow with finishPlaintextCleanup, which erases the readable text left in the files. */
   async encryptNote(id: string, password: string): Promise<Note> {
     if (!isTauri()) {
       const n = mockStore.notes.find((x) => x.id === id)!;
-      n.isEncrypted = true;
-      return n;
+      mockStore.encrypted.set(id, {
+        password,
+        content: {
+          html: n.contentHtml,
+          plain: n.contentPlain,
+          comments: mockStore.comments.filter((c) => c.noteId === id),
+        },
+      });
+      mockStore.comments = mockStore.comments.filter((c) => c.noteId !== id);
+      Object.assign(n, { isEncrypted: true, contentHtml: "Y2lmcmFkbw==", contentPlain: "" });
+      return { ...n };
     }
     return invoke<Note>("encrypt_note", { id, password });
   },
 
+  /** Can take a while. If it fails, it is tried again the next time the app starts. */
+  async finishPlaintextCleanup(): Promise<void> {
+    if (isTauri()) await invoke("finish_plaintext_cleanup");
+  },
+
   async decryptNoteView(id: string, password: string): Promise<DecryptedNoteContent> {
-    if (!isTauri()) {
-      const n = mockStore.notes.find((x) => x.id === id)!;
-      return { html: n.contentHtml, plain: n.contentPlain };
-    }
+    if (!isTauri()) return { ...mockDecrypt(id, password) };
     return invoke<DecryptedNoteContent>("decrypt_note_view", { id, password });
   },
 
+  /** Keeps the comments as they are: they have their own method. */
   async updateEncryptedNote(input: UpdateEncryptedNoteInput): Promise<Note> {
     if (!isTauri()) {
-      const idx = mockStore.notes.findIndex((n) => n.id === input.id);
-      if (idx >= 0) {
-        mockStore.notes[idx] = { ...mockStore.notes[idx], title: input.title, folderId: input.folderId };
-        return mockStore.notes[idx];
-      }
-      throw new Error("Note not found");
+      const content = mockDecrypt(input.id, input.password);
+      content.html = input.contentHtml;
+      content.plain = input.contentPlain;
+      const n = mockStore.notes.find((x) => x.id === input.id)!;
+      Object.assign(n, {
+        title: input.title,
+        folderId: input.folderId,
+        editorMode: input.editorMode ?? n.editorMode,
+        plainLanguage: input.plainLanguage ?? n.plainLanguage,
+      });
+      return { ...n };
     }
     return invoke<Note>("update_encrypted_note", { input });
   },
 
-  async removeNoteEncryption(id: string, password: string): Promise<Note> {
+  /** Replaces the whole list. */
+  async saveEncryptedComments(id: string, password: string, comments: NoteComment[]): Promise<void> {
+    if (!isTauri()) {
+      mockDecrypt(id, password).comments = comments;
+      return;
+    }
+    return invoke("save_encrypted_comments", { id, password, comments });
+  },
+
+  /** The copy stays encrypted, with the same password. */
+  async duplicateEncryptedNote(id: string): Promise<Note> {
     if (!isTauri()) {
       const n = mockStore.notes.find((x) => x.id === id)!;
-      n.isEncrypted = false;
-      return n;
+      const copy = { ...n, id: crypto.randomUUID(), title: `${n.title} (copia)`, isPinned: false, isLocked: false };
+      const secret = mockStore.encrypted.get(id)!;
+      mockStore.notes.unshift(copy);
+      mockStore.encrypted.set(copy.id, { ...secret, content: { ...secret.content } });
+      return { ...copy };
+    }
+    return invoke<Note>("duplicate_encrypted_note", { id });
+  },
+
+  async removeNoteEncryption(id: string, password: string): Promise<Note> {
+    if (!isTauri()) {
+      const { html, plain, comments } = mockDecrypt(id, password);
+      const n = mockStore.notes.find((x) => x.id === id)!;
+      Object.assign(n, { isEncrypted: false, contentHtml: html, contentPlain: plain });
+      mockStore.comments.push(...comments);
+      mockStore.encrypted.delete(id);
+      return { ...n };
     }
     return invoke<Note>("remove_note_encryption", { id, password });
   },
@@ -751,6 +870,52 @@ export const api = {
   async openAttachmentInOs(hashSha256: string): Promise<void> {
     if (!isTauri()) return;
     return invoke("open_attachment_in_os", { hashSha256 });
+  },
+
+  async pickBackupPath(): Promise<string | null> {
+    if (!isTauri()) return "minerva-full-backup.zip";
+    const picked = await openDialog({
+      multiple: false,
+      title: "Elige un respaldo de Minerva",
+      filters: [{ name: "Respaldos de Minerva", extensions: ["zip", "db"] }],
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  /** Checks the file without changing the data. Follow with applyRestore or cancelRestore. */
+  async prepareRestore(path: string): Promise<BackupInfo> {
+    if (!isTauri()) {
+      return {
+        fileName: path,
+        createdAt: "2026-01-15T18:30:00",
+        notesCount: 12,
+        trashedNotesCount: 1,
+        eventsCount: 4,
+        includesAttachments: true,
+        missingAttachments: 0,
+      };
+    }
+    return invoke<BackupInfo>("prepare_restore", { path });
+  },
+
+  async cancelRestore(): Promise<void> {
+    if (isTauri()) await invoke("cancel_restore");
+  },
+
+  /** Replaces the data by restarting the app. */
+  async applyRestore(): Promise<void> {
+    if (!isTauri()) throw new Error("Solo disponible en la aplicación de escritorio");
+    await invoke("apply_restore");
+  },
+
+  async takeRestoreOutcome(): Promise<RestoreOutcome | null> {
+    if (!isTauri()) return null;
+    return invoke<RestoreOutcome | null>("take_restore_outcome");
+  },
+
+  async onAutoBackupFailed(cb: (error: string) => void): Promise<UnlistenFn> {
+    if (!isTauri()) return () => {};
+    return listen<string>("auto-backup-failed", (event) => cb(event.payload));
   },
 
   async createFullBackupZip(): Promise<string> {

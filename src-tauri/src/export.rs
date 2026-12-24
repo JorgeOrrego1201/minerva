@@ -62,6 +62,7 @@ pub struct TableCellData {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::enum_variant_names)] // `CodeBlock` matches the editor node name
 pub enum Block {
     Heading {
         level: u8,
@@ -480,6 +481,21 @@ fn parse_pm_inline(node: &Value) -> Vec<Inline> {
             vec![Inline::Text { text, marks }]
         }
         "hardBreak" => vec![Inline::HardBreak],
+        "smartChip" => {
+            let label = node
+                .get("attrs")
+                .and_then(|a| a.get("label"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if label.is_empty() {
+                vec![]
+            } else {
+                vec![Inline::Text {
+                    text: label.to_string(),
+                    marks: TextMarks::default(),
+                }]
+            }
+        }
         _ => vec![],
     }
 }
@@ -1173,11 +1189,7 @@ fn render_txt_blocks(blocks: &[Block], indent: usize, out: &mut String) {
                     out.push_str(line);
                     out.push('\n');
                 }
-                if text.is_empty() {
-                    out.push('\n');
-                } else {
-                    out.push('\n');
-                }
+                out.push('\n');
             }
             Block::BulletList(items) => {
                 for item in items {
@@ -1772,7 +1784,7 @@ fn probe_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             if seg_len < 2 || i + seg_len > bytes.len() {
                 break;
             }
-            if matches!(marker, 0xC0 | 0xC1 | 0xC2) && seg_len >= 7 {
+            if matches!(marker, 0xC0..=0xC2) && seg_len >= 7 {
                 let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
                 let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
                 if w > 0 && h > 0 {
@@ -3140,6 +3152,26 @@ mod tests {
         assert!(content_xml.contains("Informe Minerva"));
         assert!(content_xml.contains("https://minerva.local"));
         assert!(content_xml.contains("<table:table"));
+    }
+
+    #[test]
+    fn test_smart_chip_label_is_exported_from_both_sources() {
+        let json = json!({
+            "type": "doc",
+            "content": [{
+                "type": "paragraph",
+                "content": [
+                    { "type": "text", "text": "Entrega: " },
+                    { "type": "smartChip", "attrs": { "chipType": "date", "label": "24 dic 2026" } },
+                    { "type": "text", "text": " sin falta" }
+                ]
+            }]
+        });
+        let html = "<p>Entrega: <span class=\"minerva-smart-chip chip-date\" data-chip-type=\"date\" data-chip-label=\"24 dic 2026\">24 dic 2026</span> sin falta</p>";
+        for doc in [doc_from_prosemirror_json("N", &json), doc_from_html("N", html)] {
+            assert!(render_txt(&doc).contains("Entrega: 24 dic 2026 sin falta"));
+            assert!(render_markdown(&doc).contains("Entrega: 24 dic 2026 sin falta"));
+        }
     }
 
     #[test]

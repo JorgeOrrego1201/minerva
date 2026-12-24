@@ -6,6 +6,9 @@ import { icons } from "../utils/icons";
 
 // ==================== ENCRYPTION MODALS ====================
 
+/** Only for new encryptions, as in `encrypt_note`: shorter passwords still open old notes. */
+const MIN_PASSWORD_CHARS = 10;
+
 export function promptEncryptPasswordDialog(noteTitle: string): Promise<string | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
@@ -26,13 +29,21 @@ export function promptEncryptPasswordDialog(noteTitle: string): Promise<string |
           <div class="crypto-warning-box">
             Si olvidas esta contraseña, el contenido cifrado no podrá recuperarse (Minerva es 100% local y no guarda tu clave).
           </div>
+          <div class="crypto-limits">
+            <strong>Ten en cuenta:</strong>
+            <ul>
+              <li>El título, las imágenes y los archivos que ya tiene adjuntos <strong>no se cifran</strong>.</li>
+              <li>Las copias de seguridad y exportaciones anteriores conservan el texto.</li>
+              <li>Se borrará el historial de versiones de esta nota.</li>
+            </ul>
+          </div>
           <div class="form-field">
-            <label for="enc-pass-1">Contraseña (mínimo 4 caracteres)</label>
-            <input id="enc-pass-1" type="password" required minlength="4" autocomplete="new-password" />
+            <label for="enc-pass-1">Contraseña (mínimo ${MIN_PASSWORD_CHARS} caracteres)</label>
+            <input id="enc-pass-1" type="password" required minlength="${MIN_PASSWORD_CHARS}" autocomplete="new-password" />
           </div>
           <div class="form-field">
             <label for="enc-pass-2">Confirmar contraseña</label>
-            <input id="enc-pass-2" type="password" required minlength="4" autocomplete="new-password" />
+            <input id="enc-pass-2" type="password" required minlength="${MIN_PASSWORD_CHARS}" autocomplete="new-password" />
           </div>
           <div class="inline-form-error hidden" id="enc-error"></div>
           <div class="modal-footer">
@@ -65,8 +76,8 @@ export function promptEncryptPasswordDialog(noteTitle: string): Promise<string |
 
     overlay.querySelector<HTMLFormElement>("#enc-set-form")!.addEventListener("submit", (e) => {
       e.preventDefault();
-      if (p1.value.length < 4) {
-        errEl.textContent = "La contraseña debe tener al menos 4 caracteres.";
+      if ([...p1.value].length < MIN_PASSWORD_CHARS) {
+        errEl.textContent = `La contraseña debe tener al menos ${MIN_PASSWORD_CHARS} caracteres.`;
         errEl.classList.remove("hidden");
         return;
       }

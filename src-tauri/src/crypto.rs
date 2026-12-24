@@ -3,20 +3,15 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine;
 use rand::RngCore;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::db::models::DecryptedNoteContent;
 
 #[derive(Debug, Clone)]
 pub struct EncryptedNotePayload {
     pub salt_b64: String,
     pub nonce_b64: String,
     pub ciphertext_b64: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct PlaintextEnvelope {
-    html: String,
-    plain: String,
 }
 
 /// Computes lowercase hex SHA-256 digest for attachment deduplication.
@@ -46,11 +41,10 @@ fn derive_key_argon2id(password: &str, salt: &[u8]) -> Result<[u8; 32], String> 
     Ok(key)
 }
 
-/// Encrypts note HTML + plain text using Argon2id + AES-256-GCM with fresh random salt & nonce.
+/// Encrypts the note content using Argon2id + AES-256-GCM with fresh random salt & nonce.
 pub fn encrypt_note_content(
     password: &str,
-    html: &str,
-    plain: &str,
+    content: &DecryptedNoteContent,
 ) -> Result<EncryptedNotePayload, String> {
     let mut salt = [0u8; 16];
     let mut nonce_bytes = [0u8; 12];
@@ -62,11 +56,7 @@ pub fn encrypt_note_content(
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|e| format!("Error inicializando AES-256-GCM: {e}"))?;
 
-    let envelope = PlaintextEnvelope {
-        html: html.to_string(),
-        plain: plain.to_string(),
-    };
-    let plaintext = serde_json::to_vec(&envelope)
+    let plaintext = serde_json::to_vec(content)
         .map_err(|e| format!("Error serializando contenido para cifrar: {e}"))?;
 
     let ciphertext = cipher
@@ -81,13 +71,13 @@ pub fn encrypt_note_content(
     })
 }
 
-/// Decrypts note HTML + plain text; returns an error if the password is wrong or data is tampered.
+/// Decrypts the note content; returns an error if the password is wrong or data is tampered.
 pub fn decrypt_note_content(
     password: &str,
     salt_b64: &str,
     nonce_b64: &str,
     ciphertext_b64: &str,
-) -> Result<(String, String), String> {
+) -> Result<DecryptedNoteContent, String> {
     let b64 = base64::engine::general_purpose::STANDARD;
     let salt = b64
         .decode(salt_b64.trim())
@@ -110,9 +100,8 @@ pub fn decrypt_note_content(
         .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
         .map_err(|_| "Contraseña incorrecta o contenido dañado".to_string())?;
 
-    let env: PlaintextEnvelope = serde_json::from_slice(&plaintext)
-        .map_err(|_| "Error leyendo el contenido descifrado".to_string())?;
-    Ok((env.html, env.plain))
+    serde_json::from_slice(&plaintext)
+        .map_err(|_| "Error leyendo el contenido descifrado".to_string())
 }
 
 #[cfg(test)]
@@ -126,23 +115,21 @@ mod tests {
         assert_eq!(digest, sha256_hex(b"minerva"));
         assert_ne!(digest, sha256_hex(b"minerva2"));
 
-        let enc = encrypt_note_content(
-            "clave-segura-123",
-            "<p>Secreto local</p>",
-            "Secreto local",
-        )
-        .unwrap();
+        // Without comments, as notes encrypted by v2.1
+        let content: DecryptedNoteContent =
+            serde_json::from_str(r#"{"html":"<p>Secreto local</p>","plain":"Secreto local"}"#).unwrap();
+        let enc = encrypt_note_content("clave-segura-123", &content).unwrap();
         assert!(!enc.ciphertext_b64.contains("Secreto"));
 
-        let (html, plain) = decrypt_note_content(
+        let decrypted = decrypt_note_content(
             "clave-segura-123",
             &enc.salt_b64,
             &enc.nonce_b64,
             &enc.ciphertext_b64,
         )
         .unwrap();
-        assert_eq!(html, "<p>Secreto local</p>");
-        assert_eq!(plain, "Secreto local");
+        assert_eq!(decrypted.html, "<p>Secreto local</p>");
+        assert_eq!(decrypted.plain, "Secreto local");
 
         let wrong = decrypt_note_content(
             "otra-clave",

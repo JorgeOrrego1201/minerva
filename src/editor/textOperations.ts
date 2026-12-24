@@ -438,6 +438,66 @@ export function sanitizeExternalPastedHtml(html: string): string {
   }
 }
 
+const UNSAFE_ELEMENTS = [
+  "script", "style", "link", "meta", "base", "title", "iframe", "frame", "frameset", "object",
+  "embed", "applet", "textarea", "select", "svg", "math", "template",
+  "noscript", "noembed", "noframes", "xmp", "plaintext", "audio", "video", "portal",
+].join(",");
+
+const UNSAFE_ATTRIBUTES = new Set([
+  "srcdoc", "srcset", "action", "formaction", "ping", "background", "poster", "xlink:href",
+]);
+
+function isSafeUrl(attr: string, value: string): boolean {
+  // Browsers ignore control characters and whitespace inside a scheme ("java\nscript:")
+  const url = value.replace(/[\u0000-\u0020\u007f-\u00a0]/g, "").toLowerCase();
+  const scheme = /^([^/?#:]*):/.exec(url)?.[1];
+  if (scheme === undefined) return true;
+  if (attr === "src") {
+    return scheme === "http" || scheme === "https" || url.startsWith("data:image/");
+  }
+  return ["http", "https", "mailto", "minerva-note"].includes(scheme);
+}
+
+/**
+ * Removes anything able to run code from note HTML. Required for imported documents and for
+ * every `innerHTML` that renders `contentHtml` outside TipTap, whose schema already filters it.
+ */
+export function sanitizeNoteHtml(html: string): string {
+  if (!html) return "<p></p>";
+  // DOMParser documents are inert: no scripts, handlers or image loads
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const body = doc.body;
+  body.querySelectorAll(UNSAFE_ELEMENTS).forEach((el) => el.remove());
+  // Some web pages wrap the whole document in a form: drop the tag, keep its content
+  body.querySelectorAll("form, button").forEach((el) => el.replaceWith(...Array.from(el.childNodes)));
+
+  const comments = doc.createTreeWalker(body, NodeFilter.SHOW_COMMENT);
+  const commentNodes: Node[] = [];
+  while (comments.nextNode()) commentNodes.push(comments.currentNode);
+  commentNodes.forEach((node) => node.parentNode?.removeChild(node));
+
+  body.querySelectorAll("*").forEach((el) => {
+    // Checklists are stored with a checkbox; no other input belongs in a note
+    if (el.tagName === "INPUT" && el.getAttribute("type")?.toLowerCase() !== "checkbox") {
+      el.remove();
+      return;
+    }
+    for (const { name, value } of Array.from(el.attributes)) {
+      const attr = name.toLowerCase();
+      if (
+        attr.startsWith("on") ||
+        UNSAFE_ATTRIBUTES.has(attr) ||
+        ((attr === "href" || attr === "src") && !isSafeUrl(attr, value))
+      ) {
+        el.removeAttribute(name);
+      }
+    }
+  });
+
+  return body.innerHTML || "<p></p>";
+}
+
 export function plainTextToSafeHtml(plainText: string, language = "plaintext"): string {
   const escaped = plainText
     .replace(/&/g, "&amp;")

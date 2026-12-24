@@ -1,4 +1,4 @@
-# Minerva — Notas Enriquecidas y Recordatorios de Escritorio (v2.1)
+# Minerva — Notas Enriquecidas y Recordatorios de Escritorio (v2.2)
 
 Aplicación de escritorio ligera y minimalista construida con **Rust + Tauri v2 + WebView2 nativo + SQLite (FTS5)** y **TipTap (ProseMirror)**, diseñada para ofrecer una experiencia completa de edición de documentos y calendario con mínimo consumo de recursos (sin Electron).
 
@@ -6,6 +6,7 @@ Aplicación de escritorio ligera y minimalista construida con **Rust + Tauri v2 
 
 ### Módulo de Notas (estilo Google Docs / Word)
 - **Tipografía y formato profesional:** vista previa real de encabezados (`Normal`, `Título 1`–`Título 3`), 11 familias tipográficas previsualizadas, **18 tamaños predefinidos + tamaño libre (`6–200 px`)**, **interlineado (`1,0`–`2,5`)**, **espaciado antes/después de párrafo**, superíndice (`x²`), subíndice (`H₂O`), cambio rápido de mayúsculas/minúsculas, color de texto, resaltado multicolor, alineación y **Copiar formato (Brocha)**.
+- **Dos modos de edición:** documento enriquecido o **modo Básico** de texto plano, con números de línea y resaltado según el lenguaje.
 - **Edición fluida:**
   - **Menú rápido `/` (Slash Commands)** para insertar encabezados, listas, checklists, tablas, citas, bloques de código, imágenes o fecha actual sin soltar el teclado.
   - **Barra flotante contextual (Bubble Menu)** al seleccionar texto (aparece tras soltar el ratón para no estorbar).
@@ -15,6 +16,10 @@ Aplicación de escritorio ligera y minimalista construida con **Rust + Tauri v2 
   - **Tablas estilo Word:** cuadrícula interactiva `8×8` (clic o arrastre) + dimensiones manuales (`4x4`, `1x2`, etc.).
 - **Organización, productividad y seguridad:**
   - **Carpetas editables** (renombrar/cambiar color), **arrastrar y soltar notas sobre carpetas**, menú contextual con clic derecho, fijar notas, **etiquetas `#tags`** y **enlaces internos `[[Nota]]`** tipo wiki personal.
+  - **Subcarpetas** de hasta 3 niveles, **pestañas** de notas abiertas y **vista dividida** para consultar una nota mientras editas otra.
+  - **Comentarios** sobre fragmentos del texto, que se pueden marcar como resueltos.
+  - **Archivos adjuntos** de hasta 25 MB, guardados una sola vez aunque se usen en varias notas.
+  - **Cifrado por nota con contraseña** (Argon2 + AES-256-GCM). Una nota cifrada no aparece en las búsquedas por contenido ni en la exportación en lote. **Si olvidas la contraseña, la nota no se puede recuperar.**
   - **Galería de plantillas** (5 integradas: *En blanco*, *Minuta de reunión*, *Lista semanal*, *Cornell* y *Documento técnico* + guardar notas propias como plantilla).
   - **Historial de versiones local (Snapshots)** en SQLite con instantáneas automáticas/manuales, previsualización y restauración segura.
   - **Buscar y reemplazar (`Ctrl+F`)** con resaltado visual y navegación *Anterior / Siguiente*, búsqueda instantánea **SQLite FTS5**, corrector ortográfico en español, estadísticas detalladas (incluyendo tiempo de lectura), zoom (`75%–200%`), ancho estándar/completo y papelera de reciclaje con **Deshacer**.
@@ -29,7 +34,8 @@ Aplicación de escritorio ligera y minimalista construida con **Rust + Tauri v2 
 - **Cuatro vistas fluidas:** **Mes**, **Semana** (rejilla de 24 h con línea de hora actual), **Día** y **Agenda**.
 - **Drag & Drop y redimensionamiento** con ajuste de 15 minutos y opción **Deshacer** en toasts.
 - **Sinergia Notas ↔ Calendario:** convierte cualquier ítem de checklist en un recordatorio vinculado con 1 clic, o genera una **Nota de reunión** prellenada desde cualquier evento del calendario.
-- **Sistema nativo:** instancia única, inicio automático opcional con Windows, notificaciones nativas + sonido + *Posponer*/*Completar*, bandeja del sistema (System Tray) y copias de seguridad SQLite/JSON.
+- **Sistema nativo:** instancia única, inicio automático opcional con Windows, notificaciones nativas + sonido + *Posponer*/*Completar*, bandeja del sistema (System Tray) y exportación de datos en JSON.
+- **Copias de seguridad:** una automática al día (se conservan las 7 últimas) y respaldos completos `.zip` con imágenes y adjuntos. Se restauran desde *Preferencias → Restaurar respaldo*, también en otro equipo.
 
 ## Comandos principales
 
@@ -59,7 +65,12 @@ npm run tauri -- build --bundles nsis
 - `F1`: Abrir **Guía rápida y atajos de teclado**
 - `Ctrl + S`: Guardar nota y crear instantánea manual en el historial
 - `Ctrl + F`: Buscar y reemplazar con resaltado (`Enter` / `Shift + Enter` navega coincidencias)
-- `Ctrl + Shift + C` / `Ctrl + Shift + V`: Copiar y aplicar formato (Brocha)
+- `Ctrl + Shift + F`: Buscar en todas las notas
+- `Ctrl + Tab`: Cambiar entre las pestañas de notas abiertas
+- `Ctrl + Alt + C` / `Ctrl + Alt + V`: Copiar y aplicar formato (Brocha)
+- `Ctrl + Shift + V`: Pegar sin formato
+- `Alt + ↑` / `Alt + ↓`: Mover la línea o el bloque
+- `Ctrl + D`: Duplicar la línea o la selección
 - `Ctrl + Shift + O`: Mostrar / ocultar **Esquema del documento**
 - `Ctrl + Shift + H`: Abrir **Historial de versiones**
 - `Ctrl + +` / `Ctrl + -` / `Ctrl + 0`: Ajustar o restablecer zoom del documento

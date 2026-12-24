@@ -83,6 +83,10 @@ pub struct ReminderEvent {
     pub linked_note_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Start of the last occurrence that alerted
+    pub last_notified_occurrence: Option<String>,
+    /// Day of the month a monthly series was created for (31 stays 31 after February)
+    pub recurrence_anchor_day: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +240,17 @@ pub struct DataInfo {
     pub notes_count: i64,
     pub trashed_notes_count: i64,
     pub events_count: i64,
+    pub last_auto_backup: Option<String>,
+}
+
+/// Without its salt and nonce, an encrypted note could not be read outside the database.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedNote {
+    #[serde(flatten)]
+    pub note: Note,
+    pub crypto_salt: Option<String>,
+    pub crypto_nonce: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,7 +259,7 @@ pub struct BackupSnapshot {
     pub exported_at: String,
     pub app_version: String,
     pub folders: Vec<Folder>,
-    pub notes: Vec<Note>,
+    pub notes: Vec<ExportedNote>,
     pub events: Vec<ReminderEvent>,
     pub settings: AppSettings,
 }
@@ -294,11 +309,15 @@ pub struct AttachmentInfo {
     pub created_at: String,
 }
 
+/// What an encrypted note keeps secret. This is also the format inside its ciphertext, so new
+/// fields need `default` to open notes encrypted by earlier versions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DecryptedNoteContent {
     pub html: String,
     pub plain: String,
+    #[serde(default)]
+    pub comments: Vec<NoteComment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

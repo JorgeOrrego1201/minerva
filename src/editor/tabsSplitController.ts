@@ -3,6 +3,7 @@ import type { Note } from "../types";
 import { escapeHtml } from "../utils/date";
 import { icons } from "../utils/icons";
 import { getPlainLanguageBadge } from "./plainEditor";
+import { sanitizeNoteHtml } from "./textOperations";
 
 export interface TabsSplitHooks {
   getAllActiveNotes: () => Note[];
@@ -55,8 +56,11 @@ export class TabsSplitController {
       if (!this.splitNoteId) return;
       const targetId = this.splitNoteId;
       const currentMainId = this.hooks.getActiveNoteId();
-      this.splitNoteId = currentMainId;
-      void this.hooks.onSelectNote(targetId).then(() => this.refreshSplit());
+      void this.hooks.onSelectNote(targetId).then(() => {
+        // The switch is refused if the open note could not be saved
+        if (this.hooks.getActiveNoteId() === targetId) this.splitNoteId = currentMainId;
+        return this.refreshSplit();
+      });
     });
     this.splitSelectEl.addEventListener("change", () => {
       this.splitNoteId = this.splitSelectEl.value || null;
@@ -90,14 +94,16 @@ export class TabsSplitController {
     this.renderTabs();
   }
 
-  public closeTab(noteId: string): void {
+  public async closeTab(noteId: string): Promise<void> {
+    const remaining = this.openTabIds.filter((id) => id !== noteId);
+    if (this.hooks.getActiveNoteId() === noteId && remaining.length > 0) {
+      await this.hooks.onSelectNote(remaining[remaining.length - 1]);
+      // The switch is refused if the open note could not be saved: keep its tab
+      if (this.hooks.getActiveNoteId() === noteId) return;
+    }
     this.openTabIds = this.openTabIds.filter((id) => id !== noteId);
     this.persistTabs();
-    if (this.hooks.getActiveNoteId() === noteId && this.openTabIds.length > 0) {
-      void this.hooks.onSelectNote(this.openTabIds[this.openTabIds.length - 1]);
-    } else {
-      this.renderTabs();
-    }
+    this.renderTabs();
   }
 
   public renderTabs(): void {
@@ -142,7 +148,7 @@ export class TabsSplitController {
       tab.addEventListener("auxclick", (e) => {
         if (e.button === 1) {
           e.preventDefault();
-          this.closeTab(id);
+          void this.closeTab(id);
         }
       });
     });
@@ -150,7 +156,7 @@ export class TabsSplitController {
     this.tabsBarEl.querySelectorAll<HTMLButtonElement>("[data-close-tab]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.closeTab(btn.dataset.closeTab!);
+        void this.closeTab(btn.dataset.closeTab!);
       });
     });
   }
@@ -222,7 +228,7 @@ export class TabsSplitController {
         <div class="split-note-header">
           <h4>${escapeHtml(note.title || "Sin título")}</h4>
         </div>
-        <div class="notacal-prosemirror split-rich-preview">${note.contentHtml || "<p></p>"}</div>
+        <div class="notacal-prosemirror split-rich-preview">${sanitizeNoteHtml(note.contentHtml)}</div>
       `;
     }
   }

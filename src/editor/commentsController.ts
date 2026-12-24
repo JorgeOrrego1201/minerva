@@ -1,12 +1,14 @@
 import type { Editor } from "@tiptap/core";
 import { api } from "../api";
 import type { Note, NoteComment } from "../types";
-import { escapeHtml, formatRelativeDateEs } from "../utils/date";
+import { escapeHtml, formatRelativeDateEs, toLocalIso } from "../utils/date";
 import { showStatusToast } from "../utils/dialogs";
 import { promptCommentDialog } from "./stage2Modals";
 
 export interface CommentsControllerHooks {
   getActiveNote: () => Note | null;
+  /** Password of an unlocked encrypted note. */
+  getNotePassword: (noteId: string) => string | undefined;
   getEditor: () => Editor | null;
   getEditorPaperEl: () => HTMLElement;
   isActiveNotePlain: () => boolean;
@@ -24,6 +26,7 @@ export class CommentsPanelController {
   private open = false;
   private filter: "open" | "all" = "open";
   private comments: NoteComment[] = [];
+  private isLocked = false;
 
   constructor(
     panelEl: HTMLElement,
@@ -66,25 +69,51 @@ export class CommentsPanelController {
     }
   }
 
-  public async loadForNote(note: Note | null): Promise<void> {
-    if (!note || note.isEncrypted) {
-      this.comments = [];
-      this.syncBadge();
-      if (this.open) this.render();
+  /** `decrypted` holds the comments of an unlocked encrypted note. */
+  public async loadForNote(note: Note, decrypted: NoteComment[] | null): Promise<void> {
+    if (note.isEncrypted) {
+      this.showForNote(note, decrypted);
       return;
     }
-    try {
-      this.comments = await api.listNoteComments(note.id);
-    } catch {
-      this.comments = [];
-    }
+    const comments = await api.listNoteComments(note.id).catch(() => []);
+    // Another note may have been opened meanwhile
+    if (this.hooks.getActiveNote()?.id === note.id) this.showForNote(note, comments);
+  }
+
+  /** Null comments mean that the note is locked. */
+  public showForNote(note: Note, comments: NoteComment[] | null): void {
+    this.isLocked = note.isEncrypted && comments === null;
+    this.comments = comments ?? [];
     this.syncBadge();
-    if (this.open) this.render();
+    this.render();
+  }
+
+  /** Stores the new list: in the encrypted content, or with `savePlain`, which returns it. */
+  private async store(
+    note: Note,
+    next: NoteComment[],
+    savePlain: () => Promise<NoteComment[]>
+  ): Promise<void> {
+    if (note.isEncrypted) {
+      const password = this.hooks.getNotePassword(note.id);
+      if (!password) throw new Error("La nota se ha bloqueado");
+      await api.saveEncryptedComments(note.id, password, next);
+    } else {
+      next = await savePlain();
+    }
+    if (this.hooks.getActiveNote()?.id !== note.id || this.isLocked) return;
+    this.comments = next;
+    this.syncBadge();
+    this.render();
   }
 
   public async addForSelection(): Promise<void> {
     const note = this.hooks.getActiveNote();
-    if (!note || note.deletedAt || note.isEncrypted) return;
+    if (!note || note.deletedAt) return;
+    if (this.isLocked) {
+      showStatusToast("Desbloquea la nota para comentar", "info");
+      return;
+    }
     let quote = "";
     let hasRichSel = false;
     const editor = this.hooks.getEditor();
@@ -100,18 +129,25 @@ export class CommentsPanelController {
     if (!body) return;
 
     try {
-      const created = await api.createNoteComment({
-        noteId: note.id,
-        anchorId: `cmt-${Date.now().toString(36)}`,
-        quote,
-        body,
+      const input = { noteId: note.id, anchorId: `cmt-${Date.now().toString(36)}`, quote, body };
+      const now = toLocalIso(new Date());
+      let created: NoteComment = {
+        ...input,
+        id: crypto.randomUUID(),
+        quote: quote.slice(0, 180),
+        resolved: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await this.store(note, [...this.comments, created], async () => {
+        created = await api.createNoteComment(input);
+        return [...this.comments, created];
       });
+      if (this.hooks.getActiveNote()?.id !== note.id) return;
       if (hasRichSel && editor && this.hooks.isActiveNoteEditable()) {
         editor.chain().focus().setCommentMark(created.id).run();
         this.hooks.onNoteMarksChanged();
       }
-      this.comments.push(created);
-      this.syncBadge();
       this.setOpen(true, created.id);
       showStatusToast("Comentario añadido", "success");
     } catch (err) {
@@ -126,6 +162,10 @@ export class CommentsPanelController {
   }
 
   private render(highlightId?: string): void {
+    if (this.isLocked) {
+      this.listEl.innerHTML = `<div class="outline-empty">Desbloquea la nota para ver sus comentarios.</div>`;
+      return;
+    }
     const items =
       this.filter === "open" ? this.comments.filter((c) => !c.resolved) : this.comments;
 
@@ -174,11 +214,17 @@ export class CommentsPanelController {
         e.stopPropagation();
         const id = btn.dataset.cmtToggle!;
         const cur = this.comments.find((c) => c.id === id);
-        if (!cur) return;
-        const updated = await api.setCommentResolved(id, !cur.resolved);
-        this.comments = this.comments.map((c) => (c.id === id ? updated : c));
-        this.syncBadge();
-        this.render();
+        const note = this.hooks.getActiveNote();
+        if (!cur || !note) return;
+        const replaceWith = (next: NoteComment) => this.comments.map((c) => (c.id === id ? next : c));
+        const changed = { ...cur, resolved: !cur.resolved, updatedAt: toLocalIso(new Date()) };
+        try {
+          await this.store(note, replaceWith(changed), async () =>
+            replaceWith(await api.setCommentResolved(id, changed.resolved))
+          );
+        } catch (err) {
+          showStatusToast(`No se pudo actualizar el comentario: ${err}`, "error");
+        }
       });
     });
 
@@ -186,15 +232,24 @@ export class CommentsPanelController {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         const id = btn.dataset.cmtDel!;
-        await api.deleteNoteComment(id);
-        this.comments = this.comments.filter((c) => c.id !== id);
+        const note = this.hooks.getActiveNote();
+        if (!note) return;
+        const rest = this.comments.filter((c) => c.id !== id);
+        try {
+          await this.store(note, rest, async () => {
+            await api.deleteNoteComment(id);
+            return rest;
+          });
+        } catch (err) {
+          showStatusToast(`No se pudo eliminar el comentario: ${err}`, "error");
+          return;
+        }
+        if (this.hooks.getActiveNote()?.id !== note.id) return;
         const editor = this.hooks.getEditor();
         if (editor && !this.hooks.isActiveNotePlain() && this.hooks.isActiveNoteEditable()) {
           editor.commands.unsetCommentMarkById(id);
           this.hooks.onNoteMarksChanged();
         }
-        this.syncBadge();
-        this.render();
       });
     });
   }

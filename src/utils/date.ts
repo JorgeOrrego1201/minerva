@@ -139,31 +139,136 @@ export function escapeHtml(str: string): string {
     .replace(/'/g, "&#39;");
 }
 
-import type { DisplayEvent, RecurrenceRule, ReminderEvent } from "../types";
+import type { DisplayEvent, ReminderEvent } from "../types";
 
-export function advanceLocalDate(dt: Date, rule: RecurrenceRule, originalDayOfMonth?: number): Date | null {
-  if (rule === "DAILY") {
-    return addDays(dt, 1);
+type SeriesDates = Pick<ReminderEvent, "startAt" | "recurrenceRule"> &
+  Partial<Pick<ReminderEvent, "recurrenceAnchorDay">>;
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+/**
+ * Clock time as a number, ignoring daylight saving: the difference between two values is what
+ * a wall clock shows. Only for arithmetic; use parseLocalIso to get a real Date.
+ */
+function clockMs(iso: string): number {
+  const [datePart, timePart = "00:00:00"] = iso.split("T");
+  const [y, m, d] = datePart.split("-").map(Number);
+  const [hh = 0, mm = 0, ss = 0] = timePart.split(":").map(Number);
+  return Date.UTC(y, (m || 1) - 1, d || 1, hh, mm, ss);
+}
+
+function isoFromClock(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19);
+}
+
+export function addMinutesIso(iso: string, minutes: number): string {
+  return isoFromClock(clockMs(iso) + minutes * MINUTE_MS);
+}
+
+export function minutesBetween(fromIso: string, toIso: string): number {
+  return Math.round((clockMs(toIso) - clockMs(fromIso)) / MINUTE_MS);
+}
+
+/** Last day an event occupies. One that ends at 00:00 does not reach into that day. */
+export function eventLastDay(ev: Pick<ReminderEvent, "startAt" | "endAt">): string {
+  const end = clockMs(ev.endAt);
+  return isoFromClock(end > clockMs(ev.startAt) ? end - 1000 : end).slice(0, 10);
+}
+
+/** Schedule of an event, with the end date when it finishes on another day. */
+export function formatEventTimeEs(ev: Pick<ReminderEvent, "startAt" | "endAt" | "allDay">): string {
+  const lastDay = eventLastDay(ev);
+  const [, month, day] = lastDay.split("-").map(Number);
+  const endDate = lastDay === ev.startAt.slice(0, 10) ? "" : `${day} ${MONTHS_SHORT_ES[month - 1]}`;
+  if (ev.allDay) return endDate ? `Todo el día, hasta el ${endDate}` : "Todo el día";
+  return `${formatTimeHM(ev.startAt)} – ${endDate ? `${endDate}, ` : ""}${formatTimeHM(ev.endAt)}`;
+}
+
+/**
+ * Start of the occurrence `index` of a series; 0 is the stored event. Same rules as
+ * `db/recurrence.rs`, checked against `recurrence.fixtures.json`.
+ */
+export function occurrenceStart(ev: SeriesDates, index: number): string | null {
+  if (index < 0) return null;
+  const start = clockMs(ev.startAt);
+  switch (ev.recurrenceRule) {
+    case "DAILY":
+      return isoFromClock(start + index * DAY_MS);
+    case "WEEKLY":
+      return isoFromClock(start + index * 7 * DAY_MS);
+    case "MONTHLY": {
+      const base = new Date(start);
+      const month = base.getUTCMonth() + index;
+      const daysInMonth = new Date(Date.UTC(base.getUTCFullYear(), month + 1, 0)).getUTCDate();
+      const day = Math.min(ev.recurrenceAnchorDay ?? base.getUTCDate(), daysInMonth);
+      return isoFromClock(Date.UTC(base.getUTCFullYear(), month, day) + (start % DAY_MS));
+    }
+    default:
+      return index === 0 ? ev.startAt : null;
   }
-  if (rule === "WEEKLY") {
-    return addDays(dt, 7);
+}
+
+/** Index of the first occurrence that starts after `momentIso`. */
+export function firstOccurrenceAfter(ev: SeriesDates, momentIso: string): number {
+  const start = clockMs(ev.startAt);
+  const moment = clockMs(momentIso);
+  if (moment < start) return 0;
+  switch (ev.recurrenceRule) {
+    case "DAILY":
+      return Math.floor((moment - start) / DAY_MS) + 1;
+    case "WEEKLY":
+      return Math.floor((moment - start) / (7 * DAY_MS)) + 1;
+    case "MONTHLY": {
+      const from = new Date(start);
+      const to = new Date(moment);
+      const months =
+        (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth();
+      return clockMs(occurrenceStart(ev, months)!) > moment ? months : months + 1;
+    }
+    default:
+      return 1;
   }
-  if (rule === "MONTHLY") {
-    const nextYear = dt.getMonth() === 11 ? dt.getFullYear() + 1 : dt.getFullYear();
-    const nextMonth = (dt.getMonth() + 1) % 12;
-    const targetDay = originalDayOfMonth ?? dt.getDate();
-    const maxDayInMonth = new Date(nextYear, nextMonth + 1, 0).getDate();
-    const clampedDay = Math.min(targetDay, maxDayInMonth);
-    return new Date(
-      nextYear,
-      nextMonth,
-      clampedDay,
-      dt.getHours(),
-      dt.getMinutes(),
-      dt.getSeconds()
-    );
+}
+
+function occurrenceAt(ev: ReminderEvent, index: number): DisplayEvent | null {
+  const startAt = occurrenceStart(ev, index);
+  if (startAt === null) return null;
+  return {
+    ...ev,
+    startAt,
+    endAt: addMinutesIso(startAt, minutesBetween(ev.startAt, ev.endAt)),
+    isProjected: index > 0,
+  };
+}
+
+/** Index of the first occurrence still taking place on `dayKey` or later. */
+function firstIndexEndingFrom(ev: ReminderEvent, dayKey: string): number {
+  const duration = Math.max(0, minutesBetween(ev.startAt, ev.endAt));
+  let index = firstOccurrenceAfter(ev, addMinutesIso(`${dayKey}T00:00:00`, -duration - 1));
+  for (;;) {
+    const occ = occurrenceAt(ev, index);
+    if (!occ || eventLastDay(occ) >= dayKey) return index;
+    index++;
   }
-  return null;
+}
+
+function isActiveSeries(ev: ReminderEvent): boolean {
+  return ev.recurrenceRule !== "NONE" && ev.status !== "COMPLETED";
+}
+
+/**
+ * The occurrence to act on: for a pending series, the first one of `todayKey` or later. Any
+ * other event is returned as it is, even if it is overdue.
+ */
+export function currentOccurrence(ev: ReminderEvent, todayKey: string): DisplayEvent {
+  const occ = isActiveSeries(ev) ? occurrenceAt(ev, firstIndexEndingFrom(ev, todayKey)) : null;
+  return occ ?? { ...ev, isProjected: false };
+}
+
+/** The last occurrence that ended before `todayKey` without being completed. */
+export function overdueOccurrence(ev: ReminderEvent, todayKey: string): DisplayEvent | null {
+  return isActiveSeries(ev) ? occurrenceAt(ev, firstIndexEndingFrom(ev, todayKey) - 1) : null;
 }
 
 /**
@@ -180,44 +285,16 @@ export function expandRecurringEventsForRange(
   const out: DisplayEvent[] = [];
 
   for (const ev of events) {
-    const baseStartKey = ev.startAt.slice(0, 10);
-    const baseEndKey = ev.endAt.slice(0, 10);
-
-    // Include the base event if it overlaps the visible range
-    if (baseEndKey >= startKey && baseStartKey <= endKey) {
-      out.push({ ...ev, isProjected: false });
-    }
-
-    if (ev.recurrenceRule === "NONE" || ev.status === "COMPLETED") {
+    if (!isActiveSeries(ev)) {
+      if (eventLastDay(ev) >= startKey && ev.startAt.slice(0, 10) <= endKey) {
+        out.push({ ...ev, isProjected: false });
+      }
       continue;
     }
-
-    const baseStart = parseLocalIso(ev.startAt);
-    const baseEnd = parseLocalIso(ev.endAt);
-    const durationMs = Math.max(0, baseEnd.getTime() - baseStart.getTime());
-    const anchorDay = baseStart.getDate();
-
-    let curStart = advanceLocalDate(baseStart, ev.recurrenceRule, anchorDay);
-    let safety = 0;
-
-    while (curStart && safety < 200) {
-      safety++;
-      const curStartKey = toDateKey(curStart);
-      if (curStartKey > endKey) break;
-
-      const curEnd = new Date(curStart.getTime() + durationMs);
-      const curEndKey = toDateKey(curEnd);
-
-      if (curEndKey >= startKey) {
-        out.push({
-          ...ev,
-          startAt: toLocalIso(curStart),
-          endAt: toLocalIso(curEnd),
-          isProjected: true,
-        });
-      }
-
-      curStart = advanceLocalDate(curStart, ev.recurrenceRule, anchorDay);
+    for (let index = firstIndexEndingFrom(ev, startKey); ; index++) {
+      const occ = occurrenceAt(ev, index);
+      if (!occ || occ.startAt.slice(0, 10) > endKey) break;
+      out.push(occ);
     }
   }
 

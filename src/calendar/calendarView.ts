@@ -12,12 +12,18 @@ import {
   WEEKDAYS_MINI_ES,
   WEEKDAYS_SHORT_ES,
   addDays,
+  addMinutesIso,
   buildMonthGrid,
+  currentOccurrence,
   escapeHtml,
+  eventLastDay,
   expandRecurringEventsForRange,
+  formatEventTimeEs,
   formatFullDateEs,
   formatTimeHM,
   isSameDay,
+  minutesBetween,
+  overdueOccurrence,
   pad2,
   parseLocalIso,
   recurrenceLabelEs,
@@ -30,9 +36,18 @@ import { icons } from "../utils/icons";
 import { EventModal, type EventModalDefaults } from "./eventModal";
 
 const HOUR_HEIGHT = 54;
+const DAY_MINUTES = 24 * 60;
+/** Days of a recurring series listed in Agenda. */
+const AGENDA_SERIES_DAYS = 30;
 
+/** Part of an event drawn in one day column. */
 interface PositionedEvent {
   ev: DisplayEvent;
+  startMins: number;
+  endMins: number;
+  /** Whether the event really starts / ends in this column, and not in another day. */
+  startsHere: boolean;
+  endsHere: boolean;
   topPx: number;
   heightPx: number;
   col: number;
@@ -54,6 +69,8 @@ export class CalendarView {
   private agendaFilter: "pending" | "completed" | "all" = "pending";
   private nowLineTimer: number | null = null;
   private suppressNextClick = false;
+  /** Day the dragged month chip was picked from; it may not be the first day of the event. */
+  private dragOriginDay: string | null = null;
   private sidebarCollapsed = false;
 
   private layoutEl!: HTMLElement;
@@ -77,6 +94,7 @@ export class CalendarView {
     this.modal = new EventModal(
       () => this.refresh(),
       (noteId) => this.onOpenNote(noteId),
+      (ev) => this.completeEventWithUndo(ev.id, currentOccurrence(ev, toDateKey(new Date())).startAt),
       onCreateMeetingNote
     );
     this.renderShell();
@@ -116,8 +134,10 @@ export class CalendarView {
     );
   }
 
+  /** Every event, with each pending series at its current occurrence. */
   public getAllEvents(): ReminderEvent[] {
-    return this.events;
+    const todayKey = toDateKey(new Date());
+    return this.events.map((ev) => currentOccurrence(ev, todayKey));
   }
 
   public toggleSidebar(forceState?: boolean): void {
@@ -147,7 +167,7 @@ export class CalendarView {
   public openEventById(eventId: string): void {
     const ev = this.events.find((e) => e.id === eventId);
     if (!ev) return;
-    this.focusDate = parseLocalIso(ev.startAt);
+    this.focusDate = parseLocalIso(currentOccurrence(ev, toDateKey(new Date())).startAt);
     this.miniMonthDate = new Date(this.focusDate.getFullYear(), this.focusDate.getMonth(), 1);
     this.renderMiniCalendar();
     this.renderMainView();
@@ -156,14 +176,8 @@ export class CalendarView {
 
   private emitTodayPendingCount(): void {
     const today = new Date();
-    const todayKey = toDateKey(today);
     const expanded = expandRecurringEventsForRange(this.events, today, today);
-    const count = expanded.filter(
-      (ev) =>
-        ev.status !== "COMPLETED" &&
-        ev.startAt.slice(0, 10) <= todayKey &&
-        ev.endAt.slice(0, 10) >= todayKey
-    ).length;
+    const count = expanded.filter((ev) => ev.status !== "COMPLETED").length;
     this.onTodayCountChanged?.(count);
   }
 
@@ -306,7 +320,7 @@ export class CalendarView {
 
   private eventsForDay(dateKey: string, list: DisplayEvent[]): DisplayEvent[] {
     return list
-      .filter((ev) => ev.startAt.slice(0, 10) <= dateKey && ev.endAt.slice(0, 10) >= dateKey)
+      .filter((ev) => ev.startAt.slice(0, 10) <= dateKey && eventLastDay(ev) >= dateKey)
       .sort((a, b) => {
         if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
         return a.startAt.localeCompare(b.startAt);
@@ -325,9 +339,11 @@ export class CalendarView {
 
     const daysWithEvents = new Set<string>();
     expanded.forEach((ev) => {
-      if (ev.status !== "COMPLETED") {
-        daysWithEvents.add(ev.startAt.slice(0, 10));
-      }
+      if (ev.status === "COMPLETED") return;
+      const lastDay = eventLastDay(ev);
+      days.map(toDateKey)
+        .filter((key) => key >= ev.startAt.slice(0, 10) && key <= lastDay)
+        .forEach((key) => daysWithEvents.add(key));
     });
 
     this.miniCalEl.innerHTML = `
@@ -383,7 +399,10 @@ export class CalendarView {
   private renderUpcoming(): void {
     const todayKey = toDateKey(new Date());
     const upcoming = this.getFilteredEvents()
-      .filter((ev) => ev.status !== "COMPLETED" && ev.endAt.slice(0, 10) >= todayKey)
+      .filter((ev) => ev.status !== "COMPLETED")
+      .map((ev) => currentOccurrence(ev, todayKey))
+      .filter((ev) => eventLastDay(ev) >= todayKey)
+      .sort((a, b) => a.startAt.localeCompare(b.startAt))
       .slice(0, 6);
 
     if (upcoming.length === 0) {
@@ -398,7 +417,7 @@ export class CalendarView {
         const timeLabel = ev.allDay ? "Todo el día" : formatTimeHM(ev.startAt);
         return `
           <div class="upcoming-item" data-up-id="${ev.id}">
-            <button class="check-circle" data-complete-id="${ev.id}" title="Completar">✓</button>
+            <button class="check-circle" data-complete-id="${ev.id}" data-occ="${ev.startAt}" title="Completar" aria-label="Completar ${escapeHtml(ev.title)}">✓</button>
             <div class="upcoming-info">
               <div class="upcoming-title">${escapeHtml(ev.title)}</div>
               <div class="upcoming-meta">
@@ -413,7 +432,7 @@ export class CalendarView {
     this.upcomingEl.querySelectorAll<HTMLButtonElement>("[data-complete-id]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
-        await this.completeEventWithUndo(btn.dataset.completeId!);
+        await this.completeEventWithUndo(btn.dataset.completeId!, btn.dataset.occ!);
       });
     });
 
@@ -532,7 +551,7 @@ export class CalendarView {
         cell.classList.remove("drop-target");
         const evId = e.dataTransfer?.getData("text/plain");
         if (!evId) return;
-        await this.moveEventToDate(evId, cell.dataset.cellDate!);
+        await this.moveEventByDays(evId, this.dragOriginDay, cell.dataset.cellDate!);
       });
     });
 
@@ -549,6 +568,7 @@ export class CalendarView {
         }
         e.dataTransfer?.setData("text/plain", chip.dataset.evId!);
         if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        this.dragOriginDay = chip.closest<HTMLElement>("[data-cell-date]")?.dataset.cellDate ?? null;
         chip.classList.add("dragging");
       });
       chip.addEventListener("dragend", () => {
@@ -605,7 +625,7 @@ export class CalendarView {
       .map((d) => {
         const key = toDateKey(d);
         const timed = this.eventsForDay(key, expanded).filter((e) => !e.allDay);
-        const positioned = layoutTimedEvents(timed);
+        const positioned = layoutTimedEvents(timed, key);
         const isToday = isSameDay(d, today);
 
         return `
@@ -624,12 +644,12 @@ export class CalendarView {
                 const completed = p.ev.status === "COMPLETED";
                 const projected = Boolean(p.ev.isProjected);
                 return `
-                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${p.ev.id}" draggable="${!projected}"
+                  <div class="time-event-block ${completed ? "completed" : ""} ${projected ? "projected" : ""}" data-ev-id="${p.ev.id}" draggable="${!projected && p.startsHere}"
                        style="top:${p.topPx}px;height:${p.heightPx}px;left:calc(${leftPct}% + 2px);width:calc(${widthPct}% - 4px);--ev-color:${escapeHtml(p.ev.color)}">
                     <div class="teb-title">${escapeHtml(p.ev.title)}</div>
-                    <div class="teb-time">${formatTimeHM(p.ev.startAt)} – ${formatTimeHM(p.ev.endAt)}${p.ev.recurrenceRule !== "NONE" ? " · ↻" : ""}</div>
+                    <div class="teb-time">${formatEventTimeEs(p.ev)}${p.ev.recurrenceRule !== "NONE" ? " · ↻" : ""}</div>
                     ${days.length === 1 && p.ev.description ? `<div class="teb-desc">${escapeHtml(p.ev.description)}</div>` : ""}
-                    ${!projected ? `<div class="resize-handle" data-resize-id="${p.ev.id}" title="Arrastra para cambiar la duración"></div>` : ""}
+                    ${!projected && p.endsHere ? `<div class="resize-handle" data-resize-id="${p.ev.id}" data-start-mins="${p.startMins}" data-end-mins="${p.endMins}" title="Arrastra para cambiar la duración"></div>` : ""}
                   </div>`;
               })
               .join("")}
@@ -754,10 +774,11 @@ export class CalendarView {
         const block = handle.closest<HTMLElement>(".time-event-block");
         if (!ev || !block) return;
 
-        const startDt = parseLocalIso(ev.startAt);
-        const endDt = parseLocalIso(ev.endAt);
-        const startMins = startDt.getHours() * 60 + startDt.getMinutes();
-        const origEndMins = Math.max(startMins + 15, endDt.getHours() * 60 + endDt.getMinutes());
+        // The block may be the last part of an event that started another day
+        const dayKey = block.closest<HTMLElement>("[data-col-date]")!.dataset.colDate!;
+        const startMins = Number(handle.dataset.startMins);
+        const origEndMins = Number(handle.dataset.endMins);
+        const endAtFor = (mins: number) => addMinutesIso(`${dayKey}T00:00:00`, mins);
         const originY = e.clientY;
         const timeLabelEl = block.querySelector<HTMLElement>(".teb-time");
         let latestEndMins = origEndMins;
@@ -768,13 +789,12 @@ export class CalendarView {
           const deltaPx = me.clientY - originY;
           const deltaMins = (deltaPx / HOUR_HEIGHT) * 60;
           const snapped = Math.round((origEndMins + deltaMins) / 15) * 15;
-          latestEndMins = Math.min(23 * 60 + 59, Math.max(startMins + 15, snapped));
+          latestEndMins = Math.min(DAY_MINUTES, Math.max(startMins + 15, snapped));
           const newHeight = Math.max(20, ((latestEndMins - startMins) / 60) * HOUR_HEIGHT);
           block.style.height = `${newHeight}px`;
           if (timeLabelEl) {
-            const eh = Math.floor(latestEndMins / 60);
-            const em = latestEndMins % 60;
-            timeLabelEl.textContent = `${formatTimeHM(ev.startAt)} – ${pad2(eh)}:${pad2(em)}${ev.recurrenceRule !== "NONE" ? " · ↻" : ""}`;
+            const resized = { ...ev, endAt: endAtFor(latestEndMins) };
+            timeLabelEl.textContent = `${formatEventTimeEs(resized)}${ev.recurrenceRule !== "NONE" ? " · ↻" : ""}`;
           }
         };
 
@@ -788,11 +808,12 @@ export class CalendarView {
           }, 120);
 
           if (latestEndMins !== origEndMins) {
-            const datePart = ev.startAt.slice(0, 10);
-            const eh = Math.floor(latestEndMins / 60);
-            const em = latestEndMins % 60;
-            const newEndAt = `${datePart}T${pad2(eh)}:${pad2(em)}:00`;
-            await this.persistMovedEvent(ev, ev.startAt, newEndAt, "Duración actualizada");
+            await this.persistMovedEvent(
+              ev,
+              ev.startAt,
+              endAtFor(latestEndMins),
+              "Duración actualizada"
+            );
           }
         };
 
@@ -802,16 +823,24 @@ export class CalendarView {
     });
   }
 
-  private async moveEventToDate(evId: string, targetDateKey: string): Promise<void> {
+  private async moveEventByDays(
+    evId: string,
+    fromDateKey: string | null,
+    toKey: string
+  ): Promise<void> {
     const ev = this.events.find((x) => x.id === evId);
     if (!ev) return;
-    if (ev.startAt.slice(0, 10) === targetDateKey) return;
-
-    const startTime = ev.startAt.slice(11, 19) || "09:00:00";
-    const endTime = ev.endAt.slice(11, 19) || "10:00:00";
-    const newStartAt = `${targetDateKey}T${startTime}`;
-    const newEndAt = `${targetDateKey}T${endTime}`;
-    await this.persistMovedEvent(ev, newStartAt, newEndAt, `Movido al ${targetDateKey}`);
+    const fromKey = fromDateKey ?? ev.startAt.slice(0, 10);
+    const delta = minutesBetween(`${fromKey}T00:00:00`, `${toKey}T00:00:00`);
+    if (delta === 0) return;
+    const startAt = addMinutesIso(ev.startAt, delta);
+    const day = parseLocalIso(startAt);
+    await this.persistMovedEvent(
+      ev,
+      startAt,
+      addMinutesIso(ev.endAt, delta),
+      `Movido al ${day.getDate()} ${MONTHS_SHORT_ES[day.getMonth()]}`
+    );
   }
 
   private async moveEventToDateAndMinute(
@@ -821,65 +850,55 @@ export class CalendarView {
   ): Promise<void> {
     const ev = this.events.find((x) => x.id === evId);
     if (!ev) return;
-
-    const origStart = parseLocalIso(ev.startAt);
-    const origEnd = parseLocalIso(ev.endAt);
-    const durMins = Math.max(
-      30,
-      Math.round((origEnd.getTime() - origStart.getTime()) / 60_000)
-    );
-    const endTotalMins = Math.min(23 * 60 + 59, startTotalMins + durMins);
-
-    const sh = Math.floor(startTotalMins / 60);
-    const sm = startTotalMins % 60;
-    const eh = Math.floor(endTotalMins / 60);
-    const em = endTotalMins % 60;
-
-    const newStartAt = `${targetDateKey}T${pad2(sh)}:${pad2(sm)}:00`;
-    const newEndAt = `${targetDateKey}T${pad2(eh)}:${pad2(em)}:00`;
-    if (newStartAt === ev.startAt && newEndAt === ev.endAt) return;
-
+    const startAt = addMinutesIso(`${targetDateKey}T00:00:00`, startTotalMins);
+    if (startAt === ev.startAt) return;
     await this.persistMovedEvent(
       ev,
-      newStartAt,
-      newEndAt,
-      `Reprogramado a las ${pad2(sh)}:${pad2(sm)}`
+      startAt,
+      addMinutesIso(startAt, minutesBetween(ev.startAt, ev.endAt)),
+      `Reprogramado a las ${formatTimeHM(startAt)}`
     );
   }
 
-  private async completeEventWithUndo(evId: string): Promise<void> {
-    const prev = this.events.find((e) => e.id === evId);
-    if (!prev) return;
-    const prevSnapshot = { ...prev };
-    await api.completeEvent(evId);
-    await this.refresh();
+  /** `occurrenceStartAt` is the occurrence shown to the user, which may not be the stored one. */
+  public async completeEventWithUndo(evId: string, occurrenceStartAt: string): Promise<void> {
+    const found = this.events.find((e) => e.id === evId);
+    if (!found) return;
+    const prev = { ...found };
+    try {
+      await api.completeEvent(evId, occurrenceStartAt);
+      await this.refresh();
+    } catch (err) {
+      showStatusToast(`No se pudo actualizar el recordatorio: ${err}`, "error");
+      return;
+    }
     const label =
-      prevSnapshot.status === "COMPLETED"
-        ? `"${prevSnapshot.title}" marcado como pendiente`
-        : `"${prevSnapshot.title}" completado`;
+      prev.status === "COMPLETED"
+        ? `"${prev.title}" marcado como pendiente`
+        : `"${prev.title}" completado`;
     showStatusToast(label, "success", {
       actionLabel: "Deshacer",
-      onAction: () => {
-        void (async () => {
-          await api.updateEvent({
-            id: prevSnapshot.id,
-            title: prevSnapshot.title,
-            description: prevSnapshot.description,
-            startAt: prevSnapshot.startAt,
-            endAt: prevSnapshot.endAt,
-            allDay: prevSnapshot.allDay,
-            color: prevSnapshot.color,
-            category: prevSnapshot.category,
-            recurrenceRule: prevSnapshot.recurrenceRule,
-            remindBeforeMinutes: prevSnapshot.remindBeforeMinutes,
-            status: prevSnapshot.status,
-            linkedNoteId: prevSnapshot.linkedNoteId,
-          });
-          await this.refresh();
-          showStatusToast("Cambio deshecho", "info");
-        })();
-      },
+      onAction: () => void this.undoChange(prev, "Cambio deshecho"),
     });
+  }
+
+  /** An alert can stay on screen after its reminder was completed elsewhere: never reopen it. */
+  public async completeFromAlert(alert: ReminderEvent): Promise<void> {
+    await this.refresh();
+    const ev = this.events.find((e) => e.id === alert.id);
+    if (!ev || ev.status === "COMPLETED") return;
+    if (ev.recurrenceRule !== "NONE" && ev.startAt > alert.startAt) return;
+    await this.completeEventWithUndo(ev.id, alert.startAt);
+  }
+
+  private async undoChange(prev: ReminderEvent, message: string): Promise<void> {
+    try {
+      await api.restoreEvent(prev);
+      await this.refresh();
+      showStatusToast(message, "info");
+    } catch (err) {
+      showStatusToast(`No se pudo deshacer: ${err}`, "error");
+    }
   }
 
   private async persistMovedEvent(
@@ -888,8 +907,7 @@ export class CalendarView {
     endAt: string,
     toastMsg: string
   ): Promise<void> {
-    const prevStart = ev.startAt;
-    const prevEnd = ev.endAt;
+    const prev = { ...ev };
     try {
       await api.updateEvent({
         id: ev.id,
@@ -908,26 +926,7 @@ export class CalendarView {
       await this.refresh();
       showStatusToast(toastMsg, "success", {
         actionLabel: "Deshacer",
-        onAction: () => {
-          void (async () => {
-            await api.updateEvent({
-              id: ev.id,
-              title: ev.title,
-              description: ev.description,
-              startAt: prevStart,
-              endAt: prevEnd,
-              allDay: ev.allDay,
-              color: ev.color,
-              category: ev.category,
-              recurrenceRule: ev.recurrenceRule,
-              remindBeforeMinutes: ev.remindBeforeMinutes,
-              status: ev.status,
-              linkedNoteId: ev.linkedNoteId,
-            });
-            await this.refresh();
-            showStatusToast("Horario restaurado", "info");
-          })();
-        },
+        onAction: () => void this.undoChange(prev, "Horario restaurado"),
       });
     } catch (err) {
       showStatusToast(`No se pudo reprogramar: ${err}`, "error");
@@ -944,14 +943,29 @@ export class CalendarView {
 
   // ==================== AGENDA VIEW ====================
 
-  private renderAgendaView(events: ReminderEvent[]): void {
-    const list = events.filter((ev) => {
-      if (this.agendaFilter === "pending") return ev.status !== "COMPLETED";
-      if (this.agendaFilter === "completed") return ev.status === "COMPLETED";
-      return true;
-    });
+  /** Pending series: last overdue occurrence, the current one and those of the next 30 days. */
+  private agendaOccurrences(ev: ReminderEvent): DisplayEvent[] {
+    if (ev.recurrenceRule === "NONE" || ev.status === "COMPLETED") return [ev];
+    const today = new Date();
+    const todayKey = toDateKey(today);
+    const overdue = overdueOccurrence(ev, todayKey);
+    const upcoming = expandRecurringEventsForRange([ev], today, addDays(today, AGENDA_SERIES_DAYS));
+    if (upcoming.length === 0) upcoming.push(currentOccurrence(ev, todayKey));
+    return overdue ? [overdue, ...upcoming] : upcoming;
+  }
 
-    const groups = new Map<string, ReminderEvent[]>();
+  private renderAgendaView(events: ReminderEvent[]): void {
+    const list = events
+      .filter((ev) => {
+        if (this.agendaFilter === "pending") return ev.status !== "COMPLETED";
+        if (this.agendaFilter === "completed") return ev.status === "COMPLETED";
+        return true;
+      })
+      .flatMap((ev) => this.agendaOccurrences(ev))
+      .sort((a, b) => a.startAt.localeCompare(b.startAt));
+    const currentStarts = new Map(this.getAllEvents().map((ev) => [ev.id, ev.startAt]));
+
+    const groups = new Map<string, DisplayEvent[]>();
     for (const ev of list) {
       const key = ev.startAt.slice(0, 10);
       const arr = groups.get(key) ?? [];
@@ -985,17 +999,23 @@ export class CalendarView {
                         ${dayItems
                           .map((ev) => {
                             const completed = ev.status === "COMPLETED";
+                            // Completing a later occurrence would silently skip the ones before it
+                            const isFuture = ev.startAt > (currentStarts.get(ev.id) ?? ev.startAt);
                             const rec = recurrenceLabelEs(ev.recurrenceRule);
                             const alertTxt = remindBeforeLabelEs(ev.remindBeforeMinutes);
                             return `
                               <div class="agenda-card ${completed ? "completed" : ""}" data-ag-ev="${ev.id}">
-                                <button class="check-circle ${completed ? "checked" : ""}" data-ag-complete="${ev.id}" title="Completar / Reactivar">✓</button>
+                                ${
+                                  isFuture
+                                    ? `<span class="check-placeholder" title="Repetición futura" aria-hidden="true">${icons.repeat(13)}</span>`
+                                    : `<button class="check-circle ${completed ? "checked" : ""}" data-ag-complete="${ev.id}" data-occ="${ev.startAt}" title="Completar / Reactivar" aria-label="${completed ? "Reactivar" : "Completar"} ${escapeHtml(ev.title)}">✓</button>`
+                                }
                                 <span class="agenda-color-bar" style="background:${escapeHtml(ev.color)}"></span>
                                 <div class="agenda-card-main">
                                   <div class="agenda-card-title">${escapeHtml(ev.title)}</div>
                                   ${ev.description ? `<div class="agenda-card-desc">${escapeHtml(ev.description)}</div>` : ""}
                                   <div class="agenda-card-badges">
-                                    <span class="badge">${ev.allDay ? "Todo el día" : `${formatTimeHM(ev.startAt)} – ${formatTimeHM(ev.endAt)}`}</span>
+                                    <span class="badge">${formatEventTimeEs(ev)}</span>
                                     <span class="badge">${escapeHtml(ev.category)}</span>
                                     <span class="badge badge-icon">${icons.bell(11)} ${alertTxt}</span>
                                     ${rec ? `<span class="badge badge-icon">${icons.repeat(11)} ${rec}</span>` : ""}
@@ -1023,7 +1043,7 @@ export class CalendarView {
     this.mainBodyEl.querySelectorAll<HTMLButtonElement>("[data-ag-complete]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
-        await this.completeEventWithUndo(btn.dataset.agComplete!);
+        await this.completeEventWithUndo(btn.dataset.agComplete!, btn.dataset.occ!);
       });
     });
 
@@ -1043,17 +1063,18 @@ export class CalendarView {
   }
 }
 
-function layoutTimedEvents(events: DisplayEvent[]): PositionedEvent[] {
-  const items = events.map((ev) => {
-    const s = parseLocalIso(ev.startAt);
-    const e = parseLocalIso(ev.endAt);
-    const startMins = s.getHours() * 60 + s.getMinutes();
-    let endMins = e.getHours() * 60 + e.getMinutes();
-    if (endMins <= startMins) endMins = Math.min(24 * 60, startMins + 45);
+function layoutTimedEvents(events: DisplayEvent[], dayKey: string): PositionedEvent[] {
+  const midnight = `${dayKey}T00:00:00`;
+  const items: PositionedEvent[] = events.map((ev) => {
+    const startMins = Math.max(0, minutesBetween(midnight, ev.startAt));
+    let endMins = Math.min(DAY_MINUTES, minutesBetween(midnight, ev.endAt));
+    if (endMins <= startMins) endMins = Math.min(DAY_MINUTES, startMins + 45);
     return {
       ev,
       startMins,
       endMins,
+      startsHere: ev.startAt.slice(0, 10) === dayKey,
+      endsHere: eventLastDay(ev) === dayKey,
       topPx: (startMins / 60) * HOUR_HEIGHT,
       heightPx: Math.max(24, ((endMins - startMins) / 60) * HOUR_HEIGHT),
       col: 0,

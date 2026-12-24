@@ -1,0 +1,13 @@
+[
+  { "name": "diaria tras cinco meses", "start": "2026-01-01T08:00:00", "rule": "DAILY", "anchorDay": 1, "after": "2026-06-01T09:00:00", "next": ["2026-06-02T08:00:00", "2026-06-03T08:00:00"] },
+  { "name": "diaria tras tres años", "start": "2026-01-01T08:00:00", "rule": "DAILY", "anchorDay": 1, "after": "2029-01-01T07:59:59", "next": ["2029-01-01T08:00:00", "2029-01-02T08:00:00"] },
+  { "name": "diaria: la hora exacta no cuenta como posterior", "start": "2026-01-01T08:00:00", "rule": "DAILY", "anchorDay": 1, "after": "2026-01-01T08:00:00", "next": ["2026-01-02T08:00:00"] },
+  { "name": "diaria al cambiar la hora en Europa", "start": "2026-03-28T02:30:00", "rule": "DAILY", "anchorDay": 28, "after": "2026-03-28T03:00:00", "next": ["2026-03-29T02:30:00", "2026-03-30T02:30:00"] },
+  { "name": "semanal que cruza el año", "start": "2026-12-21T10:00:00", "rule": "WEEKLY", "anchorDay": 21, "after": "2026-12-28T10:00:00", "next": ["2027-01-04T10:00:00", "2027-01-11T10:00:00"] },
+  { "name": "mensual del 31 recupera su día", "start": "2027-01-31T09:00:00", "rule": "MONTHLY", "anchorDay": 31, "after": "2027-01-31T09:00:00", "next": ["2027-02-28T09:00:00", "2027-03-31T09:00:00", "2027-04-30T09:00:00", "2027-05-31T09:00:00"] },
+  { "name": "mensual que ya avanzó a febrero conserva el 31", "start": "2027-02-28T09:00:00", "rule": "MONTHLY", "anchorDay": 31, "after": "2027-02-28T09:00:00", "next": ["2027-03-31T09:00:00"] },
+  { "name": "mensual del 30 en febrero bisiesto", "start": "2027-12-30T09:00:00", "rule": "MONTHLY", "anchorDay": 30, "after": "2028-01-30T09:00:00", "next": ["2028-02-29T09:00:00", "2028-03-30T09:00:00"] },
+  { "name": "mensual del 29 en febrero no bisiesto", "start": "2026-12-29T09:00:00", "rule": "MONTHLY", "anchorDay": 29, "after": "2027-02-01T00:00:00", "next": ["2027-02-28T09:00:00", "2027-03-29T09:00:00"] },
+  { "name": "mensual del 5 pedida a fin de mes", "start": "2026-10-05T09:00:00", "rule": "MONTHLY", "anchorDay": 5, "after": "2026-12-20T00:00:00", "next": ["2027-01-05T09:00:00"] },
+  { "name": "antes de empezar devuelve la primera", "start": "2026-10-05T09:00:00", "rule": "WEEKLY", "anchorDay": 5, "after": "2026-01-01T00:00:00", "next": ["2026-10-05T09:00:00", "2026-10-12T09:00:00"] }
+]

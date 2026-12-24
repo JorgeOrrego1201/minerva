@@ -1,14 +1,19 @@
+mod backup;
 mod commands;
 mod crypto;
 mod db;
 mod export;
 mod import_doc;
+mod quit;
 mod scheduler;
+mod startup_error;
 mod tray;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use tauri::{Manager, PhysicalPosition, PhysicalSize, Window, WindowEvent};
+use tauri::{
+    Manager, PhysicalPosition, PhysicalSize, WebviewWindowBuilder, Window, WindowEvent,
+};
 
 use crate::commands::AppState;
 use crate::db::models::WindowGeometry;
@@ -114,7 +119,28 @@ pub fn run() {
                 }
             }
 
-            let db = Arc::new(Database::open(&db_path)?);
+            let opened = backup::open_with_restore(&data_dir, || Database::open(&db_path));
+            let (db, restore_outcome) = match opened {
+                Ok((db, outcome)) => (Arc::new(db), outcome),
+                Err(error) => {
+                    startup_error::show(app.handle().clone(), data_dir, error);
+                    return Ok(());
+                }
+            };
+            backup::remove_temporary_files(&data_dir);
+            if let Err(err) = db.finish_plaintext_cleanup() {
+                eprintln!("Advertencia: {err}");
+            }
+            let was_restored = restore_outcome.is_some();
+            app.manage(AppState {
+                db: db.clone(),
+                restore_outcome: Mutex::new(restore_outcome),
+            });
+
+            // `create: false` in tauri.conf.json: the interface needs the database already open
+            for config in &app.config().app.windows {
+                WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;
+            }
 
             // Restore persisted window geometry safely
             if let Ok(Some(geom)) = db.get_window_geometry() {
@@ -133,17 +159,16 @@ pub fn run() {
                 }
             }
 
-            app.manage(AppState { db: db.clone() });
-
             if let Err(err) = tray::setup_tray(app.handle()) {
                 eprintln!("Advertencia: no se pudo iniciar la bandeja del sistema: {err}");
             }
 
             scheduler::start_scheduler(app.handle().clone(), db.clone());
+            scheduler::start_automatic_backups(app.handle().clone(), db.clone());
 
             // When launched automatically at Windows startup with --autostart, start silently in tray
             let launched_via_autostart = std::env::args().any(|a| a == "--autostart");
-            if launched_via_autostart {
+            if launched_via_autostart && !was_restored {
                 let minimize = db.get_settings().map(|s| s.minimize_to_tray).unwrap_or(true);
                 if minimize {
                     if let Some(win) = app.get_webview_window("main") {
@@ -154,7 +179,9 @@ pub fn run() {
 
             Ok(())
         })
+        // The PDF export uses a temporary window that must close and not store its geometry
         .on_window_event(|window, event| match event {
+            _ if window.label() != "main" => {}
             WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
                 let state = window.state::<AppState>();
                 persist_window_geometry(window, &state.db);
@@ -167,14 +194,18 @@ pub fn run() {
                     .get_settings()
                     .map(|s| s.minimize_to_tray)
                     .unwrap_or(true);
+                api.prevent_close();
                 if minimize {
-                    api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    quit::request_quit(window.app_handle());
                 }
             }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            commands::finish_quit,
+            commands::cancel_quit,
             commands::list_folders,
             commands::create_folder,
             commands::update_folder,
@@ -184,6 +215,7 @@ pub fn run() {
             commands::get_note,
             commands::create_note,
             commands::update_note,
+            commands::move_note_to_folder,
             commands::toggle_pin_note,
             commands::toggle_lock_note,
             commands::delete_note,
@@ -196,6 +228,9 @@ pub fn run() {
             commands::set_comment_resolved,
             commands::delete_note_comment,
             commands::encrypt_note,
+            commands::finish_plaintext_cleanup,
+            commands::save_encrypted_comments,
+            commands::duplicate_encrypted_note,
             commands::decrypt_note_view,
             commands::update_encrypted_note,
             commands::remove_note_encryption,
@@ -205,11 +240,16 @@ pub fn run() {
             commands::remove_note_attachment,
             commands::open_attachment_in_os,
             commands::create_full_backup_zip,
+            commands::prepare_restore,
+            commands::cancel_restore,
+            commands::apply_restore,
+            commands::take_restore_outcome,
             commands::list_events,
             commands::create_event,
             commands::update_event,
             commands::delete_event,
             commands::complete_event,
+            commands::restore_event,
             commands::snooze_event,
             commands::get_settings,
             commands::update_settings,
