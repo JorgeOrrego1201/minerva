@@ -8,53 +8,70 @@ Este archivo sirve como referencia rápida para cualquier agente o desarrollador
 
 - **Bajo consumo obligatorio:** Prohibido introducir Electron, navegadores embebidos completos o runtimes pesados.
 - **Stack oficial:** **Rust + Tauri v2** (WebView2 nativo en Windows) + **SQLite embebido (`rusqlite` bundled con FTS5)** + **TypeScript puro (Vite + TipTap/ProseMirror)** sin frameworks JS pesados.
-- **Local-first:** Todos los datos se almacenan localmente en `<app_data_dir>/minerva.db` (`%APPDATA%\com.minerva.desktop\minerva.db` en Windows). Incluye migración automática desde la ruta heredada `com.notacal.desktop/notacal.db`.
+- **Local-first:** Todos los datos se almacenan localmente en `<app_data_dir>/minerva.db` (`%APPDATA%\com.minerva.desktop\minerva.db` en Windows). Incluye migración automática desde la ruta heredada `com.notacal.desktop/notacal.db`. Las exportaciones se guardan por defecto en `Documentos\Minerva` (`app.path().document_dir()`).
 - **Idioma de la UI:** Español (`es`), con formatos de fecha locales (lunes como primer día de la semana).
+- **Licencia:** GNU GPL-3.0 (`GPL-3.0-only`).
 
 ---
 
 ## 2. Estructura del Repositorio
 
 ```text
-notes_app/
+minerva/
 ├── AGENTS.md                        # Esta guía
 ├── README.md                        # Documentación de uso para usuarios
-├── docs/                            # Planes y registros de mejoras (v1.1, v1.2, v2.0)
+├── CONTRIBUTING.md                  # Guía de contribución y Conventional Commits
+├── SECURITY.md                      # Política de seguridad y reporte privado
+├── LICENSE                          # Licencia GNU GPL-3.0
+├── .github/workflows/ci.yml         # CI Windows (build + cargo test) y releases NSIS en tags v*
+├── docs/                            # Planes y registros de mejoras (v1.1, v1.2, v2.0, v2.1)
 ├── index.html                       # Entrada Vite
 ├── package.json / tsconfig.json     # Scripts y dependencias frontend
 ├── vite.config.ts                   # Configuración Vite (puerto 1420)
 ├── src/                             # Frontend TypeScript (sin React/Vue)
-│   ├── main.ts                      # Shell, rail lateral, temas, transiciones y preferencias
+│   ├── main.ts                      # Shell, rail lateral, temas, atajos globales y preferencias
 │   ├── styles.css                   # Diseño minimalista, animaciones, tema claro/oscuro y print
 │   ├── types.ts                     # Tipos compartidos (camelCase, espejo de Rust)
-│   ├── api.ts                       # Bridge tipado sobre invoke() y listen() de Tauri
+│   ├── api.ts                       # Bridge tipado sobre invoke(), listen() y plugin-dialog
 │   ├── editor/
-│   │   ├── notesView.ts             # Notas, carpetas, papelera, menús Word, tablas y TipTap
+│   │   ├── notesView.ts             # Notas, carpetas (D&D + menú contextual), papelera, exportación y TipTap
 │   │   ├── fontSizeExtension.ts     # Extensión TipTap para tamaño de fuente en textStyle
-│   │   └── lineHeightExtension.ts   # Extensión TipTap para interlineado en párrafo/títulos
+│   │   ├── lineHeightExtension.ts   # Extensión TipTap para interlineado en párrafo/títulos
+│   │   ├── paragraphSpacingExtension.ts  # Espaciado antes/después de párrafo (pt)
+│   │   ├── interactiveImageExtension.ts  # Imágenes redimensionables, alineación, pie y borrado
+│   │   ├── codeBlockLanguageExtension.ts # Bloques de código con lowlight, selector de lenguaje y copiar
+│   │   ├── calendarTaskItemExtension.ts  # Checklists con botón rápido para agendar recordatorio
+│   │   ├── findHighlightExtension.ts     # Decoraciones de resaltado y navegación en Ctrl+F
+│   │   ├── slashCommandMenu.ts      # Menú flotante /, enlaces internos [[Nota]] y #etiquetas
+│   │   ├── bubbleMenu.ts            # Barra contextual flotante (aparece tras soltar ratón)
+│   │   ├── editorHelpers.ts         # Brocha (Format Painter), mayúsculas, estadísticas, Outline y #tags
+│   │   ├── historyModal.ts          # Modal de historial de versiones local (snapshots)
+│   │   └── templatesModal.ts        # Galería de plantillas integradas y personalizadas
 │   ├── calendar/
-│   │   ├── calendarView.ts          # Vistas Mes/Semana/Día/Agenda, Drag & Drop y resize
-│   │   └── eventModal.ts            # Modal de creación/edición de recordatorios
+│   │   ├── calendarView.ts          # Vistas Mes/Semana/Día/Agenda, Drag & Drop, resize y Deshacer
+│   │   └── eventModal.ts            # Modal de recordatorios, validación inline y "Crear nota de reunión"
 │   └── utils/
-│       ├── commandPalette.ts        # Paleta rápida global (Ctrl+K)
+│       ├── commandPalette.ts        # Paleta rápida global (Ctrl+K) con iconografía SVG
 │       ├── date.ts                  # Fechas locales, formato ES y proyección de recurrencias
-│       ├── dialogs.ts               # Modales propios (confirm, carpeta, enlace, toasts)
+│       ├── dialogs.ts               # Modales propios, toasts con Deshacer/errores y guía F1
 │       ├── icons.ts                 # Iconografía vectorial SVG minimalista
 │       └── sound.ts                 # Tono de alerta con Web Audio API
 └── src-tauri/                       # Backend nativo Rust (Tauri v2)
-    ├── Cargo.toml                   # Crates (`minerva`) y feature `custom-protocol`
+    ├── Cargo.toml                   # Crates (`minerva`), `zip`, `quick-xml`, `base64`, `tauri-plugin-dialog`
     ├── tauri.conf.json              # Configuración ventana (`Minerva`), bundle NSIS e iconos
-    ├── capabilities/default.json    # Permisos Tauri v2 (core + notification)
+    ├── capabilities/default.json    # Permisos Tauri v2 (core + notification + dialog)
     ├── icons/                       # 32x32.png, 128x128.png, icon.png, icon.ico
     └── src/
         ├── main.rs                  # Entrypoint (`minerva_lib::run()`)
-        ├── lib.rs                   # Setup, single-instance, autostart, migración DB, tray
+        ├── lib.rs                   # Setup, single-instance, autostart, dialog, migración DB, tray
         ├── commands.rs              # Comandos IPC #[tauri::command]
+        ├── export.rs                # Motor nativo de exportación (.txt, .md, .html, .docx, .odt, .pdf, .zip)
+        ├── import_doc.rs            # Motor nativo de importación (.txt, .md, .html, .docx)
         ├── scheduler.rs             # Loop Tokio (10s) para notificaciones nativas + evento UI
         ├── tray.rs                  # Icono y menú de la bandeja del sistema
         └── db/
             ├── models.rs            # Structs Serialize/Deserialize (#[serde(rename_all = "camelCase")])
-            └── mod.rs               # SQLite, WAL, migraciones, FTS5, papelera, backups y tests
+            └── mod.rs               # SQLite, WAL, migraciones, FTS5, snapshots, plantillas, backups y tests
 ```
 
 ---
@@ -80,15 +97,15 @@ cargo test --manifest-path src-tauri/Cargo.toml
 # 1. Compilar frontend actualizado
 npm run build
 
-# 2. Compilar binario release con frontend embebido (~5 MB)
+# 2. Compilar binario release con frontend embebido (~6 MB)
 cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
-# 3. O compilar + generar instalador de Windows NSIS (~2 MB)
+# 3. O compilar + generar instalador de Windows NSIS (~2.3 MB)
 npm run tauri -- build --bundles nsis
 
 # Artefactos resultantes:
 # src-tauri\target\release\minerva.exe
-# src-tauri\target\release\bundle\nsis\Minerva_2.0.0_x64-setup.exe
+# src-tauri\target\release\bundle\nsis\Minerva_2.1.0_x64-setup.exe
 ```
 
 ---
@@ -103,10 +120,12 @@ npm run tauri -- build --bundles nsis
    - Todos los structs en `src-tauri/src/db/models.rs` usan `#[serde(rename_all = "camelCase")]` y deben mantenerse sincronizados 1:1 con `src/types.ts` y `src/api.ts`.
 4. **FTS5 y Soft Delete (Papelera):**
    - La tabla virtual `notes_fts` se mantiene explícitamente en `db/mod.rs`. Al enviar una nota a la papelera (`deleted_at IS NOT NULL`), debe eliminarse de `notes_fts`; al restaurarla, debe reinsertarse.
-5. **Single Instance, Autostart y System Tray:**
-   - `tauri-plugin-single-instance` debe registrarse **primero** en `tauri::Builder::default()`, seguido de `tauri-plugin-autostart`.
+5. **Single Instance, Autostart, Dialog y System Tray:**
+   - `tauri-plugin-single-instance` debe registrarse **primero** en `tauri::Builder::default()`, seguido de `tauri-plugin-autostart`, `tauri-plugin-notification` y `tauri-plugin-dialog`.
    - Antes de recompilar `minerva.exe`, cerrar cualquier instancia en ejecución desde la bandeja (*clic derecho → Salir*) para evitar errores `LNK1104`.
 6. **Sin `window.prompt` / `window.confirm` / `window.alert`:**
    - Usar siempre `src/utils/dialogs.ts` y la iconografía SVG de `src/utils/icons.ts` para mantener el estilo minimalista en modo claro y oscuro.
-7. **Pruebas obligatorias tras cambios:**
+7. **Exportación directa a PDF en Windows:**
+   - `export::export_pdf_direct` usa `ICoreWebView2_7::PrintToPdf` desde una ventana WebView2 oculta temporal (`webview2-com` 0.39 + `windows-core` 0.62, alineados con `wry`).
+8. **Pruebas obligatorias tras cambios:**
    - Validar siempre con `npm run build` (`tsc && vite build`) y `cargo test --manifest-path src-tauri/Cargo.toml`.
